@@ -3,13 +3,13 @@ using Distributed
 
 @everywhere begin
     
-    using ArgoData, Glob, NCDatasets, Statistics
+    using ArgoData, Climatology, Glob, NCDatasets, Statistics
 
     greylist=GDAC.grey_list()
     gridded_fields=GriddedFields.load()
 
-    path0="/projects/data/usgodae.org/pub/outgoing/argo/dac/"
-    path1="/projects/data/MITprof_Argo/"
+    path0="/tmp/Argo_MITprof_files/input/"
+    path1="/tmp/Argo_MITprof_files/output/"
 
     list=glob("*/*/*_prof.nc",path0)
     list1=glob("*.nc",path1)    
@@ -22,7 +22,7 @@ using Distributed
     
 end
 
-@distributed for m in 1:nworkers()
+@sync @distributed for m in 1:nworkers()
     ii=collect((m-1)*n_per_worker+1:min(n_to_do,m*n_per_worker))
     println("$(ii[1]) to $(ii[end])")
     for input_file in list[ii]

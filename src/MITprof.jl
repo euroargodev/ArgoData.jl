@@ -156,6 +156,9 @@ const write_variables=(
     (:lat,  "prof_lat",    ("iPROF",),         "Latitude (degree North)", "degrees_north"),
     (:date, "prof_date",   ("iPROF",),         DATE_LONG_NAME,            DATE_UNITS),
     (:depth,"prof_depth",  ("iDEPTH",),        "Depth",                   "m"),
+    (:ID,   "prof_ID",     ("iPROF",),         "wmo number",              nothing),
+    (:ymd,  "prof_YYYYMMDD",("iPROF",),        "year (4 digits), month (2 digits), day (2 digits)"," "),
+    (:hms,  "prof_HHMMSS", ("iPROF",),         "hour (2 digits), minute (2 digits), second (2 digits)"," "),
     (:T,    "prof_T",      ("iPROF","iDEPTH"), "Temperature",             "degree_Celsius"),
     (:Te,   "prof_Testim", ("iPROF","iDEPTH"), "Temperature atlas (monthly clim.)","degree_Celsius"),
     (:Tw,   "prof_Tweight",("iPROF","iDEPTH"), "Temperature least-square weight","(degree C)^-2"),
@@ -172,6 +175,7 @@ Create an MITprof file from a vector of MITprofStandard inputs.
 The inputs can be eager (`MITprofStandard(file)`) or lazy (`MITprofStandard(file,lazy=true)`).
 The `prof_date` of the output file is always in days since 2000-01-01 (see `DATE_UNITS`) ; 
 inputs holding `DateTime`s or `datenum`s (e.g. from files with empty `units`) are converted.
+`prof_YYYYMMDD` and `prof_HHMMSS` are computed from the dates, and `prof_ID` is the `ID` field.
 """
 function write(fil::String,mps::Vector{MITprofStandard})
 
@@ -192,17 +196,21 @@ function write(fil::String,mps::Vector{MITprofStandard})
         defDim(ds,"iDEPTH",iDEPTH)
         ds.attrib["title"] = "MITprof file created by ArgoData.jl (v$(thisversion))"
 
-        #to be added : ID, ymd, hms, and maybe more
         for (field,nam,dims,long_name,units) in write_variables
-            attrib = OrderedDict("units" => units, "_FillValue" => -9999., "long_name" => long_name)
-            field==:date ? attrib["calendar"]=DATE_CALENDAR : nothing
-            v=defVar(ds,nam,Float64,dims,attrib=attrib)
+            if field==:ID  #integer, as in `MITprof.format` (no units, no fill value)
+                v=defVar(ds,nam,Int,dims,attrib=OrderedDict("long_name" => long_name))
+            else
+                attrib = OrderedDict("units" => units, "_FillValue" => -9999., "long_name" => long_name)
+                field==:date ? attrib["calendar"]=DATE_CALENDAR : nothing
+                v=defVar(ds,nam,Float64,dims,attrib=attrib)
+            end
             if field==:depth
                 v.var[:]=depth
             else
+                source=(field in (:ymd,:hms) ? :date : field)  #YYYYMMDD and HHMMSS are derived from `date`
                 for ii in 1:length(mps)
                     jj=(ii==1 ? (1:nps[1]) : (nps[ii-1]+1:nps[ii]))
-                    x=write_values(field,getfield(mps[ii],field))
+                    x=write_values(field,getfield(mps[ii],source))
                     length(dims)==1 ? (v.var[jj]=x) : (v.var[jj,:]=x)
                 end
             end
@@ -215,9 +223,17 @@ end
 # values of a `MITprofStandard` field as plain `Float64` (missing -> fill value), whatever the input type
 function write_values(field::Symbol,var)
     x=(ndims(var)==1 ? var[:] : var[:,:])
-    if field==:date
+    if field==:ID  #wmo numbers, possibly as strings
+        return [isa(i,AbstractString) ? parse(Int,i) : Int(i) for i in x]
+    elseif field in (:date,:ymd,:hms)
         x=toDateTime(x)  #DateTime, or datenum (older files) -> DateTime
-        x=[ismissing(t) ? missing : datetime2days(t) for t in x]
+        if field==:date
+            x=[ismissing(t) ? missing : datetime2days(t) for t in x]
+        elseif field==:ymd  #as in `ArgoTools.GetOneProfile` (0 if the date is missing)
+            x=[ismissing(t) ? 0.0 : Dates.year(t)*1e4+Dates.month(t)*1e2+Dates.day(t) for t in x]
+        else
+            x=[ismissing(t) ? 0.0 : Dates.hour(t)*1e4+Dates.minute(t)*1e2+Dates.second(t) for t in x]
+        end
     end
     Float64.(coalesce.(x,-9999.))
 end

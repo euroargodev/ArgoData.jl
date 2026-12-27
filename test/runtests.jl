@@ -219,6 +219,47 @@ end
     end
     #END eager write tests
 
+    #BEGIN write id and time tests
+    @testset "MITprof.write : prof_ID, prof_YYYYMMDD, prof_HHMMSS" begin
+        src=NCDatasets.NCDataset(input_file)["JULD"][:]
+        for lazy in (false,true)
+            mpx=MITprofStandard(output_file,lazy=lazy)
+            f1=tempname()*".nc"; MITprof.write(f1,mpx)
+            NCDatasets.NCDataset(f1) do d1
+            NCDatasets.NCDataset(output_file) do d0
+                #same set of variables as the file made by `MITprof.format`
+                @test Set(keys(d1))==Set(keys(d0))
+                for v in ("prof_ID","prof_YYYYMMDD","prof_HHMMSS")
+                    @test isequal(Array(d1[v]),Array(d0[v]))
+                    @test d1[v].var.attrib["long_name"]==d0[v].var.attrib["long_name"]
+                end
+                @test eltype(d1["prof_ID"].var)==eltype(d0["prof_ID"].var)
+            end;end
+            f1r=tempname()*".nc"; cp(f1,f1r)
+            mp_back=Test.@test_logs MITprofStandard(f1r)   #no "missing IDs" warning
+            @test mp_back.ID==mpx.ID
+        end
+
+        # [mp,mp] : IDs and times are concatenated
+        f2=tempname()*".nc"; MITprof.write(f2,[mp,mp])
+        NCDatasets.NCDataset(f2) do ds
+            @test length(ds["prof_ID"])==2*length(src)
+            @test all(Array(ds["prof_ID"]).==13857)
+            @test Array(ds["prof_YYYYMMDD"])[1:length(src)]==Array(ds["prof_YYYYMMDD"])[length(src)+1:end]
+        end
+
+        # a file written here can be checked and converted : legacy datenum + empty units -> :converted, not :no_check
+        f3=tempname()*".nc"; MITprof.write(f3,mp)
+        NCDatasets.NCDataset(f3,"a") do ds
+            v=ds["prof_date"].var
+            v[:]=v[:] .+ ArgoData.DATENUM_OFFSET
+            v.attrib["units"]=" "; delete!(v.attrib,"calendar")
+        end
+        @test MITprof.convert_prof_date!(f3)==:converted
+        NCDatasets.NCDataset(f3) do ds; @test Array(ds["prof_date"])==src; end
+    end
+    #END write id and time tests
+
     pth=dirname(output_file)
     fil=basename(output_file)
     nt,np,nz,cost=MITprofAnalysis.cost_functions(pth,"prof_T",fil)

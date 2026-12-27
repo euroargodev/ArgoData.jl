@@ -137,7 +137,7 @@ function write(meta::Dict,profiles::Array,profiles_std::Array;path="")
 # 	double prof_Serr(iPROF, iDEPTH) ;
 # 	double prof_Sflag(iPROF, iDEPTH) ;
 
-    fil
+    add_cf_attributes!(fil)
 end
 
 ##
@@ -148,6 +148,45 @@ end
 Create an MITprof file from an MITprofStandard input.  
 """
 write(fil::String,mp::MITprofStandard) = write(fil,[mp])
+
+# CF attributes added to variables of MITprof files (names as in the files). `units` and values are not touched.
+# - lon, lat, date, depth are the coordinates of the data variables (`coordinates` attribute below)
+# - `standard_name` only where it is unambiguous ; atlas (`Testim`,`Sestim`) and weights have none
+const cf_coordinates="prof_date prof_lat prof_lon prof_depth"
+const cf_attributes=OrderedDict(
+    "prof_lon"  => OrderedDict("standard_name"=>"longitude"),
+    "prof_lat"  => OrderedDict("standard_name"=>"latitude"),
+    "prof_date" => OrderedDict("standard_name"=>"time"),
+    "prof_depth"=> OrderedDict("standard_name"=>"depth","positive"=>"down"),
+    "prof_T"    => OrderedDict("standard_name"=>"sea_water_temperature","coordinates"=>cf_coordinates),
+    "prof_S"    => OrderedDict("standard_name"=>"sea_water_practical_salinity","coordinates"=>cf_coordinates),
+    "prof_Testim"   => OrderedDict("coordinates"=>cf_coordinates),
+    "prof_Sestim"   => OrderedDict("coordinates"=>cf_coordinates),
+    "prof_Tweight"  => OrderedDict("coordinates"=>cf_coordinates),
+    "prof_Sweight"  => OrderedDict("coordinates"=>cf_coordinates),
+)
+
+"""
+    add_cf_attributes!(fil)
+
+Add CF attributes (`standard_name`, `positive`, `coordinates`) to the variables of an 
+existing MITprof file, in place. Values and `units` are not changed, and variables that are 
+not in the file are skipped. Can be called repeatedly. `MITprof.format` and `MITprof.write` call it.
+The global attributes `Conventions` and `featureType` are not set, since the file layout was not checked
+against the CF rules for profile data.
+"""
+function add_cf_attributes!(fil::String)
+    NCDataset(fil,"a") do ds
+        for (nam,attribs) in cf_attributes
+            haskey(ds,nam) || continue
+            v=ds[nam].var
+            for (k,x) in attribs
+                v.attrib[k]=x
+            end
+        end
+    end
+    fil
+end
 
 # name, dimensions, long_name, units of the variables written by `write(fil,mps)`
 # (explicit, so that eager arrays and lazy `CFVariable`s are both accepted as input)
@@ -217,7 +256,7 @@ function write(fil::String,mps::Vector{MITprofStandard})
         end
     end
 
-    fil
+    add_cf_attributes!(fil)
 end
 
 # values of a `MITprofStandard` field as plain `Float64` (missing -> fill value), whatever the input type

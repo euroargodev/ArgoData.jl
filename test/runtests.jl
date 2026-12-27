@@ -48,6 +48,7 @@ end
 	
     mp=MITprofStandard(output_file,lazy=true)
     MITprof.write(tempname()*".nc",mp)
+    mp=MITprofStandard(output_file,lazy=false)
     MITprof.write(tempname()*".nc",[mp,mp])
     show(mp)
 
@@ -259,6 +260,79 @@ end
         NCDatasets.NCDataset(f3) do ds; @test Array(ds["prof_date"])==src; end
     end
     #END write id and time tests
+
+    #BEGIN datetime containers tests
+    @testset "dates are DateTime in ProfileNative and eager MITprofStandard" begin
+        src=NCDatasets.NCDataset(input_file)["JULD"][:]
+        # ProfileNative
+        NCDatasets.NCDataset(input_file) do ds
+            p=ArgoTools.GetOneProfile(ds,1)
+            @test isa(p.date,Dates.DateTime)
+            @test p.date==src[1]
+            @test p.ymd[1]==Dates.year(src[1])*1e4+Dates.month(src[1])*1e2+Dates.day(src[1])
+        end
+        # eager MITprofStandard : DateTime, also from a file with datenum + empty units
+        mpe=MITprofStandard(output_file)
+        @test eltype(mpe.date)==Union{Missing,Dates.DateTime}
+        @test mpe.date==src
+        f6=tempname()*".nc"; cp(output_file,f6)
+        NCDatasets.NCDataset(f6,"a") do ds
+            v=ds["prof_date"].var
+            v[:]=v[:] .+ ArgoData.DATENUM_OFFSET
+            v.attrib["units"]=" "; delete!(v.attrib,"calendar")
+        end
+        mpo=MITprofStandard(f6)
+        @test eltype(mpo.date)==Union{Missing,Dates.DateTime}
+        @test mpo.date==src
+        @test eltype(MITprofStandard(f6,lazy=true).date[:])==Union{Missing,Float64}  #lazy : as in the file
+        # 0.0 is the old placeholder for a missing date
+        @test ismissing(ArgoData.toDateTime([0.0])[1])
+        # a profile without date goes through `MITprof.write` and the climatology code
+        @test ismissing(ArgoData.toDateTime(Union{Missing,Float64}[missing])[1])
+    end
+    #END datetime containers tests
+
+    #BEGIN cf attributes tests
+    @testset "CF attributes (standard_name, coordinates)" begin
+        src=NCDatasets.NCDataset(input_file)["JULD"][:]
+        want=Dict("prof_lon"=>"longitude","prof_lat"=>"latitude","prof_date"=>"time","prof_depth"=>"depth",
+                  "prof_T"=>"sea_water_temperature","prof_S"=>"sea_water_practical_salinity")
+        f7=tempname()*".nc"; MITprof.write(f7,MITprofStandard(output_file))
+        for fil in (output_file,f7)   #from `MITprof.format` and from `MITprof.write`
+            NCDatasets.NCDataset(fil) do ds
+                for (v,sn) in want
+                    @test ds[v].var.attrib["standard_name"]==sn
+                end
+                @test ds["prof_depth"].var.attrib["positive"]=="down"
+                for v in ("prof_T","prof_S","prof_Testim","prof_Sestim","prof_Tweight","prof_Sweight")
+                    @test ds[v].var.attrib["coordinates"]=="prof_date prof_lat prof_lon prof_depth"
+                    for c in split(ds[v].var.attrib["coordinates"])
+                        @test haskey(ds,c)
+                    end
+                end
+                @test !haskey(ds.attrib,"featureType") && !haskey(ds.attrib,"Conventions")
+                @test Array(ds["prof_date"])==src       #still decoded to DateTime
+            end
+        end
+
+        # on an existing file, in place : data and units unchanged, idempotent
+        f8=tempname()*".nc"; cp(output_file,f8)
+        NCDatasets.NCDataset(f8,"a") do ds
+            for v in ("prof_lon","prof_T"), k in ("standard_name","coordinates")
+                haskey(ds[v].var.attrib,k) ? delete!(ds[v].var.attrib,k) : nothing
+            end
+        end
+        before=NCDatasets.NCDataset(f8) do ds; Dict(v=>(ds[v].var[:],ds[v].var.attrib["units"]) for v in ("prof_lon","prof_T","prof_date")); end
+        MITprof.add_cf_attributes!(f8); MITprof.add_cf_attributes!(f8)
+        NCDatasets.NCDataset(f8) do ds
+            @test ds["prof_lon"].var.attrib["standard_name"]=="longitude"
+            for v in ("prof_lon","prof_T","prof_date")
+                @test isequal(ds[v].var[:],before[v][1])
+                @test ds[v].var.attrib["units"]==before[v][2]
+            end
+        end
+    end
+    #END cf attributes tests
 
     pth=dirname(output_file)
     fil=basename(output_file)

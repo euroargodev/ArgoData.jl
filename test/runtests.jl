@@ -334,6 +334,25 @@ end
     end
     #END cf attributes tests
 
+    #BEGIN units tests
+    @testset "units strings are valid UDUNITS" begin
+        units=Dict("prof_lon"=>"degrees_east","prof_lat"=>"degrees_north","prof_depth"=>"m",
+            "prof_YYYYMMDD"=>"1","prof_HHMMSS"=>"1",
+            "prof_T"=>"degree_Celsius","prof_Testim"=>"degree_Celsius","prof_Tweight"=>"K-2",
+            "prof_S"=>"1","prof_Sestim"=>"1","prof_Sweight"=>"1",
+            "prof_date"=>ArgoData.DATE_UNITS)
+        f9=tempname()*".nc"; MITprof.write(f9,MITprofStandard(output_file))
+        for fil in (output_file,f9)   #from `MITprof.format` and from `MITprof.write`
+            NCDatasets.NCDataset(fil) do ds
+                for (v,u) in units
+                    @test ds[v].var.attrib["units"]==u
+                end
+                @test !haskey(ds["prof_ID"].var.attrib,"units")
+            end
+        end
+    end
+    #END units tests
+
     pth=dirname(output_file)
     fil=basename(output_file)
     nt,np,nz,cost=MITprofAnalysis.cost_functions(pth,"prof_T",fil)

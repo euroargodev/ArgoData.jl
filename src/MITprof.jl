@@ -97,10 +97,10 @@ function write(meta::Dict,profiles::Array,profiles_std::Array;path="")
     ncwrite_1d(data1,fil,"prof_date",DATE_LONG_NAME,DATE_UNITS,calendar=DATE_CALENDAR)
     
     [data1[i]=profiles[i].ymd[1] for i in 1:iPROF]
-    ncwrite_1d(data1,fil,"prof_YYYYMMDD","year (4 digits), month (2 digits), day (2 digits)"," ") ##need units
+    ncwrite_1d(data1,fil,"prof_YYYYMMDD","year (4 digits), month (2 digits), day (2 digits)","1")
 
     [data1[i]=profiles[i].hms[1] for i in 1:iPROF]
-    ncwrite_1d(data1,fil,"prof_HHMMSS","hour (2 digits), minute (2 digits), second (2 digits)"," ") ##need units
+    ncwrite_1d(data1,fil,"prof_HHMMSS","hour (2 digits), minute (2 digits), second (2 digits)","1")
 
 # 	double prof_basin(iPROF) ;
 # 	double prof_point(iPROF) ;
@@ -115,7 +115,7 @@ function write(meta::Dict,profiles::Array,profiles_std::Array;path="")
     ncwrite_2d(data,fil,"prof_T","Temperature","degree_Celsius")
 
     [data[i,:].=profiles_std[i].Tweight[k] for i in 1:iPROF]
-    ncwrite_2d(data,fil,"prof_Tweight","Temperature least-square weight","(degree C)^-2")
+    ncwrite_2d(data,fil,"prof_Tweight","Temperature least-square weight","K-2")
 
     [data[i,:].=profiles_std[i].Testim[k] for i in 1:iPROF]
     ncwrite_2d(data,fil,"prof_Testim","Temperature atlas (monthly clim.)","degree_Celsius")
@@ -126,13 +126,13 @@ function write(meta::Dict,profiles::Array,profiles_std::Array;path="")
     ##
 
     [data[i,:].=profiles_std[i].S[k] for i in 1:iPROF]
-    ncwrite_2d(data,fil,"prof_S","Salinity","psu")
+    ncwrite_2d(data,fil,"prof_S","Salinity","1")
 
     [data[i,:].=profiles_std[i].Sweight[k] for i in 1:iPROF]
-    ncwrite_2d(data,fil,"prof_Sweight","Salinity least-square weight","(psu)^-2")
+    ncwrite_2d(data,fil,"prof_Sweight","Salinity least-square weight","1")
 
     [data[i,:].=profiles_std[i].Sestim[k] for i in 1:iPROF]
-    ncwrite_2d(data,fil,"prof_Sestim","Salinity atlas (monthly clim.)","psu")
+    ncwrite_2d(data,fil,"prof_Sestim","Salinity atlas (monthly clim.)","1")
 
 # 	double prof_Serr(iPROF, iDEPTH) ;
 # 	double prof_Sflag(iPROF, iDEPTH) ;
@@ -196,14 +196,14 @@ const write_variables=(
     (:date, "prof_date",   ("iPROF",),         DATE_LONG_NAME,            DATE_UNITS),
     (:depth,"prof_depth",  ("iDEPTH",),        "Depth",                   "m"),
     (:ID,   "prof_ID",     ("iPROF",),         "wmo number",              nothing),
-    (:ymd,  "prof_YYYYMMDD",("iPROF",),        "year (4 digits), month (2 digits), day (2 digits)"," "),
-    (:hms,  "prof_HHMMSS", ("iPROF",),         "hour (2 digits), minute (2 digits), second (2 digits)"," "),
+    (:ymd,  "prof_YYYYMMDD",("iPROF",),        "year (4 digits), month (2 digits), day (2 digits)","1"),
+    (:hms,  "prof_HHMMSS", ("iPROF",),         "hour (2 digits), minute (2 digits), second (2 digits)","1"),
     (:T,    "prof_T",      ("iPROF","iDEPTH"), "Temperature",             "degree_Celsius"),
     (:Te,   "prof_Testim", ("iPROF","iDEPTH"), "Temperature atlas (monthly clim.)","degree_Celsius"),
-    (:Tw,   "prof_Tweight",("iPROF","iDEPTH"), "Temperature least-square weight","(degree C)^-2"),
-    (:S,    "prof_S",      ("iPROF","iDEPTH"), "Salinity",                "psu"),
-    (:Se,   "prof_Sestim", ("iPROF","iDEPTH"), "Salinity atlas (monthly clim.)","psu"),
-    (:Sw,   "prof_Sweight",("iPROF","iDEPTH"), "Salinity least-square weight","(psu)^-2"),
+    (:Tw,   "prof_Tweight",("iPROF","iDEPTH"), "Temperature least-square weight","K-2"),
+    (:S,    "prof_S",      ("iPROF","iDEPTH"), "Salinity",                "1"),
+    (:Se,   "prof_Sestim", ("iPROF","iDEPTH"), "Salinity atlas (monthly clim.)","1"),
+    (:Sw,   "prof_Sweight",("iPROF","iDEPTH"), "Salinity least-square weight","1"),
 )
 
 """

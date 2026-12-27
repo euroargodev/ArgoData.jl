@@ -119,7 +119,7 @@ function GetOneProfile(ds,m)
         ymd=Dates.year(t)*1e4+Dates.month(t)*1e2+Dates.day(t)
         hms=Dates.hour(t)*1e4+Dates.minute(t)*1e2+Dates.second(t)
 
-        prof_date=datetime2days(t) #days since `DATE_EPOCH`
+        prof_date=t #DateTime
     else
         ymd=0
         hms=0
@@ -223,7 +223,7 @@ function GetOneProfile(ds,m)
     prof=ProfileNative(
         convert(Array{Union{Float64,Missing}},[lon]),
         convert(Array{Union{Float64,Missing}},[lat]),
-        convert(Union{Float64,Missing},prof_date),
+        convert(Union{DateTime,Missing},prof_date),
         convert(Array{Union{Int,Missing}},[ymd]),
         convert(Array{Union{Int,Missing}},[hms]),
         convert(Array{Union{Float64,Missing}},t),

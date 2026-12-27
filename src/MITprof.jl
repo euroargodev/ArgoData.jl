@@ -93,7 +93,7 @@ function write(meta::Dict,profiles::Array,profiles_std::Array;path="")
     [data1[i]=profiles[i].lat[1] for i in 1:iPROF]
     ncwrite_1d(data1,fil,"prof_lat","Latitude (degree North)","degrees_north")
 
-    [data1[i]=profiles[i].date[1] for i in 1:iPROF]
+    [data1[i]=(ismissing(profiles[i].date) ? missing : datetime2days(profiles[i].date)) for i in 1:iPROF]
     ncwrite_1d(data1,fil,"prof_date",DATE_LONG_NAME,DATE_UNITS,calendar=DATE_CALENDAR)
     
     [data1[i]=profiles[i].ymd[1] for i in 1:iPROF]
@@ -394,8 +394,8 @@ function format(meta,gridded_fields,input_file,output_file="")
     
         ##
         
-        if sum( (!isnan).(prof_σT) )>0 && !ismissing(prof.date[1])
-            (fac0,fac1,rec0,rec1)=GriddedFields.monthly_climatology_factors(prof.date[1])
+        if sum( (!isnan).(prof_σT) )>0 && !ismissing(prof.date)
+            (fac0,fac1,rec0,rec1)=GriddedFields.monthly_climatology_factors(prof.date)
 
             GriddedFields.interp_h(T[rec0],📚.f,📚.i,📚.j,📚.w,tmp0)
             GriddedFields.interp_h(T[rec1],📚.f,📚.i,📚.j,📚.w,tmp1)

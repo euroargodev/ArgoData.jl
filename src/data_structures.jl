@@ -9,7 +9,8 @@ using Dates
 
 Container for a multivariate profile read from a GDAC Argo file.
 
-- 1D arrays: lon,lat,date,ymd,hms,pnum_txt,direc,DATA_MODE,isBAD
+- 1D arrays: lon,lat,ymd,hms,pnum_txt,direc,DATA_MODE,isBAD
+- scalar: date (`DateTime`, or `missing`)
 - 2D arrays: T,S,pressure,depth,T_ERR,SERR
 """
 struct ProfileNative
@@ -94,6 +95,11 @@ end
 
 Create a `MITprofStandard` view of an MITprof file.
 
+With `lazy=false` (default) all fields are arrays, and `date` is always a vector of `DateTime` 
+(files with empty `units` store a `datenum` ; those are converted, see `toDateTime`).
+With `lazy=true` the fields are NetCDF variables, so `date` is a `DateTime` vector only if 
+the file has CF time `units` (see `MITprof.convert_prof_date!` for older files).
+
 ```
 fil="nc/5903955_MITprof.nc"
 mp=MITprof.MITprofStandard(fil)
@@ -126,7 +132,7 @@ function MITprofStandard(fil::String; lazy=false)
     else
     MITprofStandard(fil,
         Array(ds["prof_lon"]),Array(ds["prof_lat"]),
-        Array(da),Array(ds["prof_depth"]),ID,
+        toDateTime(Array(da)),Array(ds["prof_depth"]),ID,
         Array(ds["prof_T"]),Array(ds[Te]),Array(ds["prof_Tweight"]),
         Array(ds["prof_S"]),Array(ds[Se]),Array(ds["prof_Sweight"]))
     end
@@ -189,7 +195,8 @@ through as is. Plain numbers are taken to be `datenum` as in older files (empty 
 """
 toDateTime(dt::NCDatasets.CFVariable)=toDateTime(Array(dt))
 toDateTime(d::AbstractArray{<:Union{Missing,DateTime}})=d
-toDateTime(d::AbstractArray)=[ismissing(x) ? missing : datenum2datetime(x) for x in d]
+#0.0 is the placeholder for a missing date in older files ; the element type does not depend on the data
+toDateTime(d::AbstractArray)=Union{Missing,DateTime}[(ismissing(x)||x==0) ? missing : datenum2datetime(x) for x in d]
 
 blue_color=:yellow
 

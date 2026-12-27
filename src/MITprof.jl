@@ -118,7 +118,7 @@ function write(meta::Dict,profiles::Array,profiles_std::Array;path="")
     ncwrite_2d(data,fil,"prof_Tweight","Temperature least-square weight","K-2")
 
     [data[i,:].=profiles_std[i].Testim[k] for i in 1:iPROF]
-    ncwrite_2d(data,fil,"prof_Testim","Temperature atlas (monthly clim.)","degree_Celsius")
+    ncwrite_2d(data,fil,"prof_Testim","Potential temperature atlas (monthly clim.)","degree_Celsius")
 
 # 	double prof_Terr(iPROF, iDEPTH) ;
 # 	double prof_Tflag(iPROF, iDEPTH) ;
@@ -137,7 +137,8 @@ function write(meta::Dict,profiles::Array,profiles_std::Array;path="")
 # 	double prof_Serr(iPROF, iDEPTH) ;
 # 	double prof_Sflag(iPROF, iDEPTH) ;
 
-    add_cf_attributes!(fil)
+    add_cf_attributes!(fil,temperature=temperature_of(meta),
+        method=(temperature_of(meta)==:potential ? potential_temperature_method : nothing))
 end
 
 ##
@@ -151,14 +152,14 @@ write(fil::String,mp::MITprofStandard) = write(fil,[mp])
 
 # CF attributes added to variables of MITprof files (names as in the files). `units` and values are not touched.
 # - lon, lat, date, depth are the coordinates of the data variables (`coordinates` attribute below)
-# - `standard_name` only where it is unambiguous ; atlas (`Testim`,`Sestim`) and weights have none
+# - `standard_name` only where it is unambiguous ; `Sestim` and the weights have none
 const cf_coordinates="prof_date prof_lat prof_lon prof_depth"
 const cf_attributes=OrderedDict(
     "prof_lon"  => OrderedDict("standard_name"=>"longitude"),
     "prof_lat"  => OrderedDict("standard_name"=>"latitude"),
     "prof_date" => OrderedDict("standard_name"=>"time"),
     "prof_depth"=> OrderedDict("standard_name"=>"depth","positive"=>"down"),
-    "prof_T"    => OrderedDict("standard_name"=>"sea_water_temperature","coordinates"=>cf_coordinates),
+    "prof_T"    => OrderedDict("coordinates"=>cf_coordinates),  #standard_name depends on the data, see `add_cf_attributes!`
     "prof_S"    => OrderedDict("standard_name"=>"sea_water_practical_salinity","coordinates"=>cf_coordinates),
     "prof_Testim"   => OrderedDict("coordinates"=>cf_coordinates),
     "prof_Sestim"   => OrderedDict("coordinates"=>cf_coordinates),
@@ -166,16 +167,33 @@ const cf_attributes=OrderedDict(
     "prof_Sweight"  => OrderedDict("coordinates"=>cf_coordinates),
 )
 
+"How `MITprof.format` gets potential temperature from in situ temperature (see `ArgoTools.prof_TtoΘ!`)"
+const potential_temperature_method="UNESCO 1983 sw_ptmp, constant salinity of 35, pressure from depth"
+
+const temperature_types=Dict(:potential=>"potential",:insitu=>"in situ")
+const temperature_names=Dict(   # standard_name, long_name of `prof_T`
+    :potential=>("sea_water_potential_temperature","Potential temperature"),
+    :insitu=>("sea_water_temperature","In situ temperature"))
+
 """
-    add_cf_attributes!(fil)
+    add_cf_attributes!(fil; temperature=:potential, method=nothing)
 
 Add CF attributes (`standard_name`, `positive`, `coordinates`) to the variables of an 
 existing MITprof file, in place. Values and `units` are not changed, and variables that are 
 not in the file are skipped. Can be called repeatedly. `MITprof.format` and `MITprof.write` call it.
+
+- `prof_T` is **potential temperature** by default (`MITprof.format` converts in situ temperature
+  unless `meta["TPOTfromTINSITU"]=false`). Use `temperature=:insitu` for files made without that
+  conversion, or `temperature=:unknown` to leave `prof_T` unlabeled. Unless `:unknown`, 
+  the global attribute `temperature_type` (`"potential"` or `"in situ"`) is set, and 
+  `potential_temperature_method` if `method` is given.
+- `prof_Testim`, the atlas, is potential temperature whatever `prof_T` is.
+
 The global attributes `Conventions` and `featureType` are not set, since the file layout was not checked
 against the CF rules for profile data.
 """
-function add_cf_attributes!(fil::String)
+function add_cf_attributes!(fil::String; temperature=:potential, method=nothing)
+    temperature in (:potential,:insitu,:unknown) || error("`temperature` should be :potential, :insitu or :unknown")
     NCDataset(fil,"a") do ds
         for (nam,attribs) in cf_attributes
             haskey(ds,nam) || continue
@@ -184,8 +202,45 @@ function add_cf_attributes!(fil::String)
                 v.attrib[k]=x
             end
         end
+        if haskey(ds,"prof_Testim")  #the atlas is potential temperature
+            v=ds["prof_Testim"].var
+            v.attrib["standard_name"]=temperature_names[:potential][1]
+            v.attrib["long_name"]="Potential temperature atlas (monthly clim.)"
+        end
+        if temperature!=:unknown && haskey(ds,"prof_T")
+            (sn,ln)=temperature_names[temperature]
+            v=ds["prof_T"].var
+            v.attrib["standard_name"]=sn
+            v.attrib["long_name"]=ln
+            ds.attrib["temperature_type"]=temperature_types[temperature]
+            if temperature==:potential && !isnothing(method)
+                ds.attrib["potential_temperature_method"]=method
+            end
+        end
     end
     fil
+end
+
+# temperature type from the metadata of `MITprof.format`
+temperature_of(meta)=haskey(meta,"TPOTfromTINSITU") ? (meta["TPOTfromTINSITU"] ? :potential : :insitu) : :unknown
+
+# temperature type recorded in the input files of `MITprof.write` ; `:unknown` unless all of them have the same record
+function recorded_temperature(mps)
+    recs=map(mps) do mp
+        f=mp.filename
+        (isa(f,AbstractString)&&isfile(f)) || return nothing
+        try
+            NCDataset(f) do ds
+                haskey(ds.attrib,"temperature_type") ?
+                    (ds.attrib["temperature_type"],haskey(ds.attrib,"potential_temperature_method") ? ds.attrib["potential_temperature_method"] : nothing) : nothing
+            end
+        catch
+            nothing
+        end
+    end
+    (any(isnothing,recs)||length(unique(recs))!=1) && return (:unknown,nothing)
+    t=recs[1][1]
+    (t=="potential" ? :potential : t=="in situ" ? :insitu : :unknown, recs[1][2])
 end
 
 # name, dimensions, long_name, units of the variables written by `write(fil,mps)`
@@ -199,7 +254,7 @@ const write_variables=(
     (:ymd,  "prof_YYYYMMDD",("iPROF",),        "year (4 digits), month (2 digits), day (2 digits)","1"),
     (:hms,  "prof_HHMMSS", ("iPROF",),         "hour (2 digits), minute (2 digits), second (2 digits)","1"),
     (:T,    "prof_T",      ("iPROF","iDEPTH"), "Temperature",             "degree_Celsius"),
-    (:Te,   "prof_Testim", ("iPROF","iDEPTH"), "Temperature atlas (monthly clim.)","degree_Celsius"),
+    (:Te,   "prof_Testim", ("iPROF","iDEPTH"), "Potential temperature atlas (monthly clim.)","degree_Celsius"),
     (:Tw,   "prof_Tweight",("iPROF","iDEPTH"), "Temperature least-square weight","K-2"),
     (:S,    "prof_S",      ("iPROF","iDEPTH"), "Salinity",                "1"),
     (:Se,   "prof_Sestim", ("iPROF","iDEPTH"), "Salinity atlas (monthly clim.)","1"),
@@ -215,6 +270,8 @@ The inputs can be eager (`MITprofStandard(file)`) or lazy (`MITprofStandard(file
 The `prof_date` of the output file is always in days since 2000-01-01 (see `DATE_UNITS`) ; 
 inputs holding `DateTime`s or `datenum`s (e.g. from files with empty `units`) are converted.
 `prof_YYYYMMDD` and `prof_HHMMSS` are computed from the dates, and `prof_ID` is the `ID` field.
+Whether `prof_T` is potential or in situ temperature is copied from the global attribute `temperature_type`
+of the input files ; if they have none (older files, or no file on disk) then `prof_T` is not labeled.
 """
 function write(fil::String,mps::Vector{MITprofStandard})
 
@@ -229,6 +286,8 @@ function write(fil::String,mps::Vector{MITprofStandard})
     for mp in mps[2:end]
         isequal(write_values(:depth,mp.depth),depth) || error("inputs to `MITprof.write` have different depth levels")
     end
+
+    (ttype,tmethod)=recorded_temperature(mps)  #before the output file is created, in case it is an input file
 
     NCDataset(fil,"c") do ds
         defDim(ds,"iPROF",iPROF)
@@ -256,7 +315,7 @@ function write(fil::String,mps::Vector{MITprofStandard})
         end
     end
 
-    add_cf_attributes!(fil)
+    add_cf_attributes!(fil,temperature=ttype,method=tmethod)
 end
 
 # values of a `MITprofStandard` field as plain `Float64` (missing -> fill value), whatever the input type

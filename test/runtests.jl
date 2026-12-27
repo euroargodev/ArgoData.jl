@@ -296,7 +296,8 @@ end
     @testset "CF attributes (standard_name, coordinates)" begin
         src=NCDatasets.NCDataset(input_file)["JULD"][:]
         want=Dict("prof_lon"=>"longitude","prof_lat"=>"latitude","prof_date"=>"time","prof_depth"=>"depth",
-                  "prof_T"=>"sea_water_temperature","prof_S"=>"sea_water_practical_salinity")
+                  "prof_T"=>"sea_water_potential_temperature","prof_Testim"=>"sea_water_potential_temperature",
+                  "prof_S"=>"sea_water_practical_salinity")
         f7=tempname()*".nc"; MITprof.write(f7,MITprofStandard(output_file))
         for fil in (output_file,f7)   #from `MITprof.format` and from `MITprof.write`
             NCDatasets.NCDataset(fil) do ds
@@ -326,6 +327,7 @@ end
         MITprof.add_cf_attributes!(f8); MITprof.add_cf_attributes!(f8)
         NCDatasets.NCDataset(f8) do ds
             @test ds["prof_lon"].var.attrib["standard_name"]=="longitude"
+            @test ds["prof_T"].var.attrib["standard_name"]=="sea_water_potential_temperature"
             for v in ("prof_lon","prof_T","prof_date")
                 @test isequal(ds[v].var[:],before[v][1])
                 @test ds[v].var.attrib["units"]==before[v][2]
@@ -352,6 +354,73 @@ end
         end
     end
     #END units tests
+
+    #BEGIN temperature type tests
+    @testset "prof_T : potential or in situ temperature is documented" begin
+        pot="sea_water_potential_temperature"
+        # default : MITprof.format converts to potential temperature
+        NCDatasets.NCDataset(output_file) do ds
+            @test ds.attrib["temperature_type"]=="potential"
+            @test occursin("sw_ptmp",ds.attrib["potential_temperature_method"])
+            @test ds["prof_T"].var.attrib["standard_name"]==pot
+            @test ds["prof_T"].var.attrib["long_name"]=="Potential temperature"
+            @test ds["prof_Testim"].var.attrib["standard_name"]==pot
+            @test occursin("Potential",ds["prof_Testim"].var.attrib["long_name"])
+        end
+        # MITprof.write copies the record from the input file
+        f10=tempname()*".nc"; MITprof.write(f10,MITprofStandard(output_file))
+        NCDatasets.NCDataset(f10) do ds
+            @test ds.attrib["temperature_type"]=="potential"
+            @test ds["prof_T"].var.attrib["standard_name"]==pot
+            @test ds["prof_T"].var.attrib["long_name"]=="Potential temperature"
+        end
+        # no record (older file, or no input file on disk) : prof_T is not labeled, the atlas still is
+        mp0=MITprofStandard(output_file)
+        mp1=MITprofStandard(tempname()*"_MITprof.nc",mp0.lon,mp0.lat,mp0.date,mp0.depth,mp0.ID,
+            mp0.T,mp0.Te,mp0.Tw,mp0.S,mp0.Se,mp0.Sw)
+        f11=tempname()*".nc"; MITprof.write(f11,mp1)
+        NCDatasets.NCDataset(f11) do ds
+            @test !haskey(ds.attrib,"temperature_type")
+            @test !haskey(ds["prof_T"].var.attrib,"standard_name")
+            @test ds["prof_Testim"].var.attrib["standard_name"]==pot
+        end
+        # add_cf_attributes! on such a file : :unknown leaves prof_T alone, the default assumes potential
+        f12=tempname()*".nc"; cp(f11,f12)
+        MITprof.add_cf_attributes!(f12,temperature=:unknown)
+        NCDatasets.NCDataset(f12) do ds; @test !haskey(ds["prof_T"].var.attrib,"standard_name"); end
+        MITprof.add_cf_attributes!(f12)
+        NCDatasets.NCDataset(f12) do ds
+            @test ds["prof_T"].var.attrib["standard_name"]==pot
+            @test ds.attrib["temperature_type"]=="potential"
+        end
+        MITprof.add_cf_attributes!(f12,temperature=:insitu)
+        NCDatasets.NCDataset(f12) do ds
+            @test ds["prof_T"].var.attrib["standard_name"]=="sea_water_temperature"
+            @test ds.attrib["temperature_type"]=="in situ"
+        end
+        @test_throws ErrorException MITprof.add_cf_attributes!(f12,temperature=:other)
+        # in situ temperature : MITprof.format with TPOTfromTINSITU=false
+        f13=joinpath(mktempdir(),"13857_MITprof.nc")   #the writer takes the WMO number from the file name
+        meta=ArgoTools.meta(input_file,f13); meta["TPOTfromTINSITU"]=false
+        MITprof.format(meta,gridded_fields,input_file,f13)
+        NCDatasets.NCDataset(f13) do d13
+        NCDatasets.NCDataset(output_file) do d0
+            @test d13.attrib["temperature_type"]=="in situ"
+            @test !haskey(d13.attrib,"potential_temperature_method")
+            @test d13["prof_T"].var.attrib["standard_name"]=="sea_water_temperature"
+            @test d13["prof_T"].var.attrib["long_name"]=="In situ temperature"
+            @test d13["prof_Testim"].var.attrib["standard_name"]==pot   #the atlas is potential temperature
+            dT=collect(skipmissing(Array(d13["prof_T"]) .- Array(d0["prof_T"])))
+            @test all(>=(-1e-9),dT) && maximum(dT)>0.01   #in situ is warmer than potential temperature at depth
+        end;end
+        # a file of this kind keeps its type when rewritten by MITprof.write
+        f14=tempname()*".nc"; MITprof.write(f14,MITprofStandard(f13))
+        NCDatasets.NCDataset(f14) do ds
+            @test ds.attrib["temperature_type"]=="in situ"
+            @test ds["prof_T"].var.attrib["standard_name"]=="sea_water_temperature"
+        end
+    end
+    #END temperature type tests
 
     pth=dirname(output_file)
     fil=basename(output_file)

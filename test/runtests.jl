@@ -165,6 +165,60 @@ end
     end
     #END prof_depth tests
 
+    #BEGIN eager write tests
+    @testset "MITprof.write : eager and lazy inputs" begin
+        src=NCDatasets.NCDataset(input_file)["JULD"][:]
+        mp_eager=MITprofStandard(output_file)              #Arrays
+        mp_lazy=MITprofStandard(output_file,lazy=true)     #CFVariables
+        @test !isa(mp_eager.lon,NCDatasets.CFVariable)
+        @test isa(mp_lazy.lon,NCDatasets.CFVariable)
+
+        f_eager=tempname()*".nc"; MITprof.write(f_eager,mp_eager)
+        f_lazy=tempname()*".nc"; MITprof.write(f_lazy,mp_lazy)
+        vars=("prof_lon","prof_lat","prof_date","prof_depth","prof_T","prof_Testim","prof_Tweight",
+              "prof_S","prof_Sestim","prof_Sweight")
+        NCDatasets.NCDataset(f_eager) do d1
+        NCDatasets.NCDataset(f_lazy) do d2
+        NCDatasets.NCDataset(output_file) do d0
+            for v in vars
+                @test haskey(d1,v)
+                @test isequal(Array(d1[v]),Array(d2[v]))         #eager == lazy
+                @test isequal(Array(d1[v]),Array(d0[v]))         #and == the original file
+                @test NCDatasets.dimnames(d1[v])==NCDatasets.dimnames(d0[v])
+                @test d1[v].var.attrib["units"]==d0[v].var.attrib["units"]
+                @test d1[v].var.attrib["long_name"]==d0[v].var.attrib["long_name"]
+            end
+            @test d1["prof_date"].var.attrib["calendar"]==ArgoData.DATE_CALENDAR
+            @test !any(ismissing.(d1["prof_depth"][:]))
+        end;end;end
+
+        # several eager inputs, and mixing eager with lazy
+        f3=tempname()*".nc"; MITprof.write(f3,[mp_eager,mp_lazy])
+        NCDatasets.NCDataset(f3) do ds
+            n=length(mp_eager.lon)
+            @test length(ds["prof_lon"])==2*n
+            @test Array(ds["prof_date"])==repeat(src,2)
+            @test isequal(ds["prof_T"][1:n,:],ds["prof_T"][n+1:2n,:])
+            @test isequal(ds["prof_depth"][:],mp_eager.depth)
+        end
+
+        # inputs read from older files (datenum, empty units) are written in the current convention
+        f4=tempname()*".nc"; cp(output_file,f4)
+        NCDatasets.NCDataset(f4,"a") do ds
+            v=ds["prof_date"].var
+            v[:]=v[:] .+ ArgoData.DATENUM_OFFSET
+            v.attrib["units"]=" "; delete!(v.attrib,"calendar")
+        end
+        for lazy in (false,true)
+            f5=tempname()*".nc"; MITprof.write(f5,MITprofStandard(f4,lazy=lazy))
+            NCDatasets.NCDataset(f5) do ds
+                @test Array(ds["prof_date"])==src
+                @test ds["prof_date"].var.attrib["units"]==ArgoData.DATE_UNITS
+            end
+        end
+    end
+    #END eager write tests
+
     pth=dirname(output_file)
     fil=basename(output_file)
     nt,np,nz,cost=MITprofAnalysis.cost_functions(pth,"prof_T",fil)

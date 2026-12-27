@@ -11,6 +11,7 @@ import ArgoData.GriddedFields
 import ArgoData.GDAC
 import ArgoData.thisversion
 import ArgoData: DATE_UNITS, DATE_CALENDAR, DATE_LONG_NAME, DATENUM_OFFSET, datenum2datetime
+import ArgoData: datetime2days, toDateTime
 
 default_path=joinpath(tempdir(),"Argo_MITprof_tmp")
 #default_path=joinpath(pwd(),"data","MITprof_2023_Argo_aux")
@@ -148,54 +149,77 @@ Create an MITprof file from an MITprofStandard input.
 """
 write(fil::String,mp::MITprofStandard) = write(fil,[mp])
 
+# name, dimensions, long_name, units of the variables written by `write(fil,mps)`
+# (explicit, so that eager arrays and lazy `CFVariable`s are both accepted as input)
+const write_variables=(
+    (:lon,  "prof_lon",    ("iPROF",),         "Longitude (degree East)", "degrees_east"),
+    (:lat,  "prof_lat",    ("iPROF",),         "Latitude (degree North)", "degrees_north"),
+    (:date, "prof_date",   ("iPROF",),         DATE_LONG_NAME,            DATE_UNITS),
+    (:depth,"prof_depth",  ("iDEPTH",),        "Depth",                   "m"),
+    (:T,    "prof_T",      ("iPROF","iDEPTH"), "Temperature",             "degree_Celsius"),
+    (:Te,   "prof_Testim", ("iPROF","iDEPTH"), "Temperature atlas (monthly clim.)","degree_Celsius"),
+    (:Tw,   "prof_Tweight",("iPROF","iDEPTH"), "Temperature least-square weight","(degree C)^-2"),
+    (:S,    "prof_S",      ("iPROF","iDEPTH"), "Salinity",                "psu"),
+    (:Se,   "prof_Sestim", ("iPROF","iDEPTH"), "Salinity atlas (monthly clim.)","psu"),
+    (:Sw,   "prof_Sweight",("iPROF","iDEPTH"), "Salinity least-square weight","(psu)^-2"),
+)
+
 """
     write(fil::String,mps::Vector{MITprofStandard})
 
 Create an MITprof file from a vector of MITprofStandard inputs.  
+
+The inputs can be eager (`MITprofStandard(file)`) or lazy (`MITprofStandard(file,lazy=true)`).
+The `prof_date` of the output file is always in days since 2000-01-01 (see `DATE_UNITS`) ; 
+inputs holding `DateTime`s or `datenum`s (e.g. from files with empty `units`) are converted.
 """
 function write(fil::String,mps::Vector{MITprofStandard})
-
-    #depth levels are shared by all profiles (no `iPROF` dimension) so they are written once
-    depth=rawvar(mps[1].depth)[:]
-    for mp in mps[2:end]
-        isequal(rawvar(mp.depth)[:],depth) || error("inputs to `MITprof.write` have different depth levels")
-    end
 
     nps=cumsum([size(mps[i].T,1) for i in 1:length(mps)])
 
     iPROF = nps[end]
     iDEPTH = size(mps[1].T,2)
 
+    #depth levels are shared by all profiles (no `iPROF` dimension) so they are written once
+    depth=write_values(:depth,mps[1].depth)
+    length(depth)==iDEPTH || error("`depth` and `T` of the input have different numbers of levels")
+    for mp in mps[2:end]
+        isequal(write_values(:depth,mp.depth),depth) || error("inputs to `MITprof.write` have different depth levels")
+    end
+
     NCDataset(fil,"c") do ds
         defDim(ds,"iPROF",iPROF)
         defDim(ds,"iDEPTH",iDEPTH)
         ds.attrib["title"] = "MITprof file created by ArgoData.jl (v$(thisversion))"
-    end
 
-    ##
-
-    list_variables=(:lon,:lat,:date,:depth,:T,:Te,:Tw,:S,:Se,:Sw)
-    #to be added : ID, ymd, hms, and maybe more
-    #but need special treatment ; vectors will break `defVar_fromVar`
-    [defVar_fromVar(fil,getfield(mps[1],var)) for var in list_variables]
-
-    list_variables=(:lon,:lat,:date,:T,:Te,:Tw,:S,:Se,:Sw)
-    ds=NCDataset(fil,"a")
-    ds[name(rawvar(mps[1].depth))].var[:]=depth
-    for var in list_variables
-        for ii in 1:length(mps)
-            tmp=rawvar(getfield(mps[ii],var))
-            jj=(ii==1 ? (1:nps[1]) : (nps[ii-1]+1:nps[ii]))
-            #write through the undecoded variable (`.var`) since `tmp` holds the raw numbers
-            if ndims(tmp)==1
-                ds[name(tmp)].var[jj].=tmp[:]
+        #to be added : ID, ymd, hms, and maybe more
+        for (field,nam,dims,long_name,units) in write_variables
+            attrib = OrderedDict("units" => units, "_FillValue" => -9999., "long_name" => long_name)
+            field==:date ? attrib["calendar"]=DATE_CALENDAR : nothing
+            v=defVar(ds,nam,Float64,dims,attrib=attrib)
+            if field==:depth
+                v.var[:]=depth
             else
-                ds[name(tmp)].var[jj,:].=tmp[:,:]
+                for ii in 1:length(mps)
+                    jj=(ii==1 ? (1:nps[1]) : (nps[ii-1]+1:nps[ii]))
+                    x=write_values(field,getfield(mps[ii],field))
+                    length(dims)==1 ? (v.var[jj]=x) : (v.var[jj,:]=x)
+                end
             end
         end
     end
-    close(ds)
 
+    fil
+end
+
+# values of a `MITprofStandard` field as plain `Float64` (missing -> fill value), whatever the input type
+function write_values(field::Symbol,var)
+    x=(ndims(var)==1 ? var[:] : var[:,:])
+    if field==:date
+        x=toDateTime(x)  #DateTime, or datenum (older files) -> DateTime
+        x=[ismissing(t) ? missing : datetime2days(t) for t in x]
+    end
+    Float64.(coalesce.(x,-9999.))
 end
 
 ##
@@ -243,25 +267,6 @@ function convert_prof_date!(fil::String; force=false)
         v.attrib["calendar"]=DATE_CALENDAR
         v.attrib["long_name"]=DATE_LONG_NAME
         return :converted
-    end
-end
-
-# undecoded NCDatasets variable (e.g. `prof_date` is returned as `DateTime` once its `units` are CF time units)
-rawvar(var::NCDatasets.CFVariable)=var.var
-rawvar(var)=var
-
-function defVar_fromVar(fil,var)
-    var=rawvar(var)
-    T=eltype(var)
-    T=Base.nonmissingtype(T)
-    NCDataset(fil,"a") do ds
-        attrib = OrderedDict(
-            "units" => var.attrib["units"],
-            "_FillValue" => var.attrib["_FillValue"],
-            "long_name" => var.attrib["long_name"]
-        )
-        haskey(var.attrib,"calendar") ? attrib["calendar"]=var.attrib["calendar"] : nothing
-        defVar(ds,name(var),T,dimnames(var),attrib=attrib)
     end
 end
 

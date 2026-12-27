@@ -1,6 +1,6 @@
 
 using ArgoData, Test, Suppressor
-import MeshArrays, Climatology, Dates, CairoMakie
+import MeshArrays, Climatology, Dates, CairoMakie, NCDatasets
 
 ENV["DATADEPS_ALWAYS_ACCEPT"]=true
 clim_path=Climatology.MITPROFclim_download()
@@ -52,6 +52,80 @@ end
     show(mp)
 
     @test isa(mp,MITprofStandard)
+
+    #BEGIN prof_date tests
+    @testset "prof_date (datenum, CF units)" begin
+        DT=Dates.DateTime
+        src=NCDatasets.NCDataset(input_file)["JULD"][:]
+
+        # convention : day 1.0 is 0000-01-01, so 1970-01-01 is 719529.0
+        @test ArgoData.datenum(DT(1970,1,1))==719529.0
+        @test ArgoData.datenum(DT(0,1,1))==1.0
+        @test ArgoData.datenum2datetime(719529.0)==DT(1970,1,1)
+        for t in (DT(1997,7,29,20,3),DT(2024,12,31,23,59,59),DT(1999,2,28,12))
+            @test ArgoData.datenum2datetime(ArgoData.datenum(t))==t
+        end
+
+        # last day of the year used to fall into the next year
+        f=GriddedFields.monthly_climatology_factors
+        @test all(f(ArgoData.datenum(DT(1970,12,31))) .== f(DT(1970,12,31)))
+        @test all(f(ArgoData.datenum(DT(1970,6,15,6))) .== f(DT(1970,6,15,6)))
+
+        # new file : CF units, NCDatasets decodes to DateTime, equal to Argo JULD ; numbers are datenum
+        NCDatasets.NCDataset(output_file) do ds
+            v=ds["prof_date"]
+            @test v.var.attrib["units"]==ArgoData.DATENUM_UNITS
+            @test v.var.attrib["calendar"]==ArgoData.DATENUM_CALENDAR
+            @test eltype(v)==Union{Missing,DT}
+            @test Array(v)==src
+            @test ArgoData.datenum.(src)==collect(skipmissing(v.var[:]))
+        end
+
+        # readers
+        @test ArgoData.toDateTime(MITprofStandard(output_file).date)==src
+        @test ArgoData.toDateTime(mp.date)==src
+
+        # MITprof.write keeps date values, units and calendar
+        for mps in (mp,[mp,mp])
+            f1=tempname()*".nc"
+            MITprof.write(f1,mps)
+            NCDatasets.NCDataset(f1) do ds
+                n=(isa(mps,Array) ? 2 : 1)*length(src)
+                @test length(ds["prof_date"])==n
+                @test Array(ds["prof_date"])==repeat(src,n÷length(src))
+                @test ds["prof_date"].var.attrib["units"]==ArgoData.DATENUM_UNITS
+                @test ds["prof_date"].var.attrib["calendar"]==ArgoData.DATENUM_CALENDAR
+            end
+        end
+
+        # in-place fix of files written without CF units
+        f2=tempname()*".nc"; cp(output_file,f2)
+        NCDatasets.NCDataset(f2,"a") do ds
+            ds["prof_date"].var.attrib["units"]=" "
+            delete!(ds["prof_date"].var.attrib,"calendar")
+        end
+        before=NCDatasets.NCDataset(f2) do ds; (ds["prof_date"].var[:],ds["prof_lon"][:]); end
+        @test NCDatasets.NCDataset(f2) do ds; eltype(ds["prof_date"]); end==Union{Missing,Float64}
+        @test MITprof.fix_prof_date_units!(f2)==:fixed
+        NCDatasets.NCDataset(f2) do ds
+            @test isequal(ds["prof_date"].var[:],before[1])  #numbers unchanged
+            @test isequal(ds["prof_lon"][:],before[2])
+            @test Array(ds["prof_date"])==src
+        end
+        @test MITprof.fix_prof_date_units!(f2)==:already
+
+        # files in an older convention (no +1) are refused, unless forced
+        f3=tempname()*".nc"; cp(f2,f3)
+        NCDatasets.NCDataset(f3,"a") do ds
+            ds["prof_date"].var[:]=ds["prof_date"].var[:] .- 1
+            ds["prof_date"].var.attrib["units"]=" "
+            delete!(ds["prof_date"].var.attrib,"calendar")
+        end
+        @test MITprof.fix_prof_date_units!(f3)==:mismatch
+        @test NCDatasets.NCDataset(f3) do ds; eltype(ds["prof_date"]); end==Union{Missing,Float64}
+        @test MITprof.fix_prof_date_units!(f3,force=true)==:fixed
+    end
+    #END prof_date tests
 
     pth=dirname(output_file)
     fil=basename(output_file)

@@ -132,7 +132,39 @@ function MITprofStandard(fil::String; lazy=false)
     end
 end
 
-toDateTime(dt::NCDatasets.CFVariable)=Dates.julian2datetime.(dt.+Dates.datetime2julian(DateTime("000-01-01", "yyyy-mm-dd")))
+## MITprof `prof_date` convention : MATLAB `datenum`, i.e. day 1.0 is 0000-01-01T00:00:00
+## (so 1970-01-01 is 719529.0). This is the single place where that convention is defined.
+
+"Reference date : `datenum(DATENUM_EPOCH)==1.0`"
+const DATENUM_EPOCH = DateTime(0,1,1)
+"CF `units` for `prof_date` : day 0.0 is 0000-01-01 minus one day = year -1, Dec 31 (CFTime counts years astronomically)."
+const DATENUM_UNITS = "days since -0001-12-31 00:00:00"
+"CF `calendar` for `prof_date` ; must be proleptic (`standard` mixes in the Julian calendar)."
+const DATENUM_CALENDAR = "proleptic_gregorian"
+
+"""
+    datenum(t::DateTime)
+
+MATLAB-style day number of `t` (`datenum(DateTime(1970,1,1))==719529.0`).
+"""
+datenum(t::DateTime)=(t-DATENUM_EPOCH).value/86400/1000+1
+
+"""
+    datenum2datetime(d)
+
+Inverse of `datenum` (millisecond resolution).
+"""
+datenum2datetime(d)=DATENUM_EPOCH+Millisecond(round(Int64,(d-1)*86_400_000))
+
+"""
+    toDateTime(dt)
+
+Convert `prof_date` to `DateTime` : either from a `datenum` (files without CF time units),
+or pass through as is (files where NCDatasets already decoded it).
+"""
+toDateTime(dt::NCDatasets.CFVariable)=toDateTime(Array(dt))
+toDateTime(d::AbstractArray{<:Union{Missing,DateTime}})=d
+toDateTime(d::AbstractArray)=[ismissing(x) ? missing : datenum2datetime(x) for x in d]
 
 blue_color=:yellow
 

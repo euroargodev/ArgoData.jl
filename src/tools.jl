@@ -2,6 +2,7 @@ module ArgoTools
 
 using Dates, YAML, NCDatasets, CSV, DataFrames, Interpolations, Printf
 import ArgoData.ProfileNative
+import ArgoData: datenum
 
 """
     meta_init(fil::String)
@@ -118,8 +119,7 @@ function GetOneProfile(ds,m)
         ymd=Dates.year(t)*1e4+Dates.month(t)*1e2+Dates.day(t)
         hms=Dates.hour(t)*1e4+Dates.minute(t)*1e2+Dates.second(t)
 
-        prof_date=t-DateTime(0)
-        prof_date=prof_date.value/86400/1000+1 #+1 is to match Matlab's datenum
+        prof_date=datenum(t) #MATLAB's datenum convention, see `DATENUM_EPOCH`
     else
         ymd=0
         hms=0
@@ -574,7 +574,7 @@ module GriddedFields
 using MeshArrays, Statistics, Dates, NCDatasets
 import ArgoData.MITprofStandard
 import ArgoData.ArgoTools
-import ArgoData: get_climatology
+import ArgoData: get_climatology, datenum, datenum2datetime
 
 """
     monthly_climatology_factors(date)
@@ -610,10 +610,8 @@ function monthly_climatology_factors(date)
         tim_prof=tmp.value/86400/1000
         tim_prof>365.0 ? tim_prof=365.0 : nothing
     elseif isa(date,Number)
-        year0=year(DateTime(0,1,1)+Day(Int(floor(date))))
-        date0=DateTime(year0,1,1)-DateTime(0)
-
-        date0=date0.value/86400/1000+1 #+1 is to match Matlab's datenum
+        year0=year(datenum2datetime(floor(date)))
+        date0=datenum(DateTime(year0,1,1))
         tim_prof=date-date0
         tim_prof>365.0 ? tim_prof=365.0 : nothing
     elseif isa(date[1],DateTime)

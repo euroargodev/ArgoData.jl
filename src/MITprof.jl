@@ -10,6 +10,7 @@ import ArgoData.ArgoTools
 import ArgoData.GriddedFields
 import ArgoData.GDAC
 import ArgoData.thisversion
+import ArgoData: DATENUM_UNITS, DATENUM_CALENDAR, datenum2datetime
 
 default_path=joinpath(tempdir(),"Argo_MITprof_tmp")
 #default_path=joinpath(pwd(),"data","MITprof_2023_Argo_aux")
@@ -92,7 +93,8 @@ function write(meta::Dict,profiles::Array,profiles_std::Array;path="")
     ncwrite_1d(data1,fil,"prof_lat","Latitude (degree North)","degrees_north")
 
     [data1[i]=profiles[i].date[1] for i in 1:iPROF]
-    ncwrite_1d(data1,fil,"prof_date","Julian day since Jan-1-0000"," ") ##need units
+    ncwrite_1d(data1,fil,"prof_date","Julian day since Jan-1-0000",DATENUM_UNITS,
+        calendar=DATENUM_CALENDAR)
     
     [data1[i]=profiles[i].ymd[1] for i in 1:iPROF]
     ncwrite_1d(data1,fil,"prof_YYYYMMDD","year (4 digits), month (2 digits), day (2 digits)"," ") ##need units
@@ -176,12 +178,13 @@ function write(fil::String,mps::Vector{MITprofStandard})
     ds=NCDataset(fil,"a")
     for var in list_variables
         for ii in 1:length(mps)
-            tmp=getfield(mps[ii],var)
+            tmp=rawvar(getfield(mps[ii],var))
             jj=(ii==1 ? (1:nps[1]) : (nps[ii-1]+1:nps[ii]))
+            #write through the undecoded variable (`.var`) since `tmp` holds the raw numbers
             if ndims(tmp)==1
-                ds[name(tmp)][jj].=tmp[:]
+                ds[name(tmp)].var[jj].=tmp[:]
             else
-                ds[name(tmp)][jj,:].=tmp[:,:]
+                ds[name(tmp)].var[jj,:].=tmp[:,:]
             end
         end
     end
@@ -197,15 +200,58 @@ function ncread(f::String,v::String)
     end
 end
 
-function defVar_fromVar(fil,var)
-    T=eltype(skipmissing(var))
+"""
+    fix_prof_date_units!(fil; force=false)
+
+Add CF `units` and `calendar` attributes to `prof_date` of an existing MITprof file, in place.
+The stored numbers are not changed, so MATLAB-style readers are not affected.
+
+Before writing, `prof_date` (read as a `datenum`) is compared with `prof_YYYYMMDD`
+from the same file. The attributes are only added if all profiles agree, otherwise
+the file is left alone (e.g. files written before ArgoData v0.1.10 use `datenum-1`),
+unless `force=true`.
+
+Returns `:fixed`, `:already` (CF units are already there), `:mismatch` (not modified),
+or `:no_check` (no `prof_YYYYMMDD` to check against ; not modified unless `force=true`).
+"""
+function fix_prof_date_units!(fil::String; force=false)
     NCDataset(fil,"a") do ds
-        defVar(ds,name(var),T,dimnames(var),
-            attrib = OrderedDict(
+        v=ds["prof_date"].var
+        get(v.attrib,"units","")==DATENUM_UNITS && return :already
+        status=:fixed
+        if haskey(ds,"prof_YYYYMMDD")
+            d=v[:]; y=ds["prof_YYYYMMDD"].var[:]
+            offsets=Set{Int}()
+            for i in eachindex(d)
+                (ismissing(d[i])||ismissing(y[i])||d[i]==0||y[i]==0) && continue
+                push!(offsets,Dates.value(Date(datenum2datetime(d[i]))-Date(string(Int(y[i])),dateformat"yyyymmdd")))
+            end
+            offsets==Set([0]) || force || return :mismatch
+        else
+            force || return :no_check
+        end
+        v.attrib["units"]=DATENUM_UNITS
+        v.attrib["calendar"]=DATENUM_CALENDAR
+        return status
+    end
+end
+
+# undecoded NCDatasets variable (e.g. `prof_date` is returned as `DateTime` once its `units` are CF time units)
+rawvar(var::NCDatasets.CFVariable)=var.var
+rawvar(var)=var
+
+function defVar_fromVar(fil,var)
+    var=rawvar(var)
+    T=eltype(var)
+    T=Base.nonmissingtype(T)
+    NCDataset(fil,"a") do ds
+        attrib = OrderedDict(
             "units" => var.attrib["units"],
             "_FillValue" => var.attrib["_FillValue"],
             "long_name" => var.attrib["long_name"]
-        ))
+        )
+        haskey(var.attrib,"calendar") ? attrib["calendar"]=var.attrib["calendar"] : nothing
+        defVar(ds,name(var),T,dimnames(var),attrib=attrib)
     end
 end
 
@@ -220,14 +266,15 @@ function ncwrite_2d(data,fil,name,long_name,units)
     end
 end
 
-function ncwrite_1d(data,fil,name,long_name,units)
+function ncwrite_1d(data,fil,name,long_name,units; calendar=nothing)
     NCDataset(fil,"a") do ds
-        defVar(ds,name,data,("iPROF",),
-            attrib = OrderedDict(
+        attrib = OrderedDict(
         "units" => units,
         "_FillValue" => -9999.,
         "long_name" => long_name
-        ))
+        )
+        isnothing(calendar) ? nothing : attrib["calendar"]=calendar
+        defVar(ds,name,data,("iPROF",),attrib=attrib)
     end
 end
 

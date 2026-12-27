@@ -132,15 +132,40 @@ function MITprofStandard(fil::String; lazy=false)
     end
 end
 
-## MITprof `prof_date` convention : MATLAB `datenum`, i.e. day 1.0 is 0000-01-01T00:00:00
-## (so 1970-01-01 is 719529.0). This is the single place where that convention is defined.
+## MITprof `prof_date` convention : days since 2000-01-01T00:00:00 (proleptic Gregorian, UTC).
+## This is the single place where that convention is defined. Dates before 2000 are negative.
+## Older files (ArgoData < this change, and MATLAB MITprof) store a MATLAB `datenum` instead,
+## i.e. day 1.0 is 0000-01-01 (so 1970-01-01 is 719529.0), with empty `units`.
 
-"Reference date : `datenum(DATENUM_EPOCH)==1.0`"
+"Reference date of `prof_date` : `datetime2days(DATE_EPOCH)==0.0`"
+const DATE_EPOCH = DateTime(2000,1,1)
+"CF `units` of `prof_date`"
+const DATE_UNITS = "days since 2000-01-01 00:00:00"
+"CF `calendar` of `prof_date` ; proleptic since Julia `DateTime` is (`standard` mixes in the Julian calendar before 1582)."
+const DATE_CALENDAR = "proleptic_gregorian"
+"`long_name` of `prof_date`"
+const DATE_LONG_NAME = "Days since Jan-1-2000 (UTC)"
+
+"""
+    datetime2days(t::DateTime)
+
+Day number of `t` in the `prof_date` convention (days since `DATE_EPOCH`, negative before it).
+"""
+datetime2days(t::DateTime)=(t-DATE_EPOCH).value/86400/1000
+
+"""
+    days2datetime(d)
+
+Inverse of `datetime2days` (millisecond resolution).
+"""
+days2datetime(d)=DATE_EPOCH+Millisecond(round(Int64,d*86_400_000))
+
+## legacy convention (MATLAB `datenum`) : only used to read and convert older files
+
+"Legacy reference date : `datenum(DATENUM_EPOCH)==1.0`"
 const DATENUM_EPOCH = DateTime(0,1,1)
-"CF `units` for `prof_date` : day 0.0 is 0000-01-01 minus one day = year -1, Dec 31 (CFTime counts years astronomically)."
-const DATENUM_UNITS = "days since -0001-12-31 00:00:00"
-"CF `calendar` for `prof_date` ; must be proleptic (`standard` mixes in the Julian calendar)."
-const DATENUM_CALENDAR = "proleptic_gregorian"
+"`datenum` of `DATE_EPOCH` ; add or subtract to go between the two conventions."
+const DATENUM_OFFSET = (DATE_EPOCH-DATENUM_EPOCH).value/86400/1000+1
 
 """
     datenum(t::DateTime)
@@ -159,8 +184,8 @@ datenum2datetime(d)=DATENUM_EPOCH+Millisecond(round(Int64,(d-1)*86_400_000))
 """
     toDateTime(dt)
 
-Convert `prof_date` to `DateTime` : either from a `datenum` (files without CF time units),
-or pass through as is (files where NCDatasets already decoded it).
+Convert `prof_date` to `DateTime`. If NCDatasets already decoded it (CF `units`) it is passed 
+through as is. Plain numbers are taken to be `datenum` as in older files (empty `units`).
 """
 toDateTime(dt::NCDatasets.CFVariable)=toDateTime(Array(dt))
 toDateTime(d::AbstractArray{<:Union{Missing,DateTime}})=d

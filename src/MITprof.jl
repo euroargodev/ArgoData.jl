@@ -10,7 +10,7 @@ import ArgoData.ArgoTools
 import ArgoData.GriddedFields
 import ArgoData.GDAC
 import ArgoData.thisversion
-import ArgoData: DATENUM_UNITS, DATENUM_CALENDAR, datenum2datetime
+import ArgoData: DATE_UNITS, DATE_CALENDAR, DATE_LONG_NAME, DATENUM_OFFSET, datenum2datetime
 
 default_path=joinpath(tempdir(),"Argo_MITprof_tmp")
 #default_path=joinpath(pwd(),"data","MITprof_2023_Argo_aux")
@@ -93,8 +93,7 @@ function write(meta::Dict,profiles::Array,profiles_std::Array;path="")
     ncwrite_1d(data1,fil,"prof_lat","Latitude (degree North)","degrees_north")
 
     [data1[i]=profiles[i].date[1] for i in 1:iPROF]
-    ncwrite_1d(data1,fil,"prof_date","Julian day since Jan-1-0000",DATENUM_UNITS,
-        calendar=DATENUM_CALENDAR)
+    ncwrite_1d(data1,fil,"prof_date",DATE_LONG_NAME,DATE_UNITS,calendar=DATE_CALENDAR)
     
     [data1[i]=profiles[i].ymd[1] for i in 1:iPROF]
     ncwrite_1d(data1,fil,"prof_YYYYMMDD","year (4 digits), month (2 digits), day (2 digits)"," ") ##need units
@@ -201,26 +200,28 @@ function ncread(f::String,v::String)
 end
 
 """
-    fix_prof_date_units!(fil; force=false)
+    convert_prof_date!(fil; force=false)
 
-Add CF `units` and `calendar` attributes to `prof_date` of an existing MITprof file, in place.
-The stored numbers are not changed, so MATLAB-style readers are not affected.
+Update `prof_date` of an existing MITprof file, in place, to the current convention
+(days since 2000-01-01 with CF `units` and `calendar`). Files from MATLAB or from older
+versions of ArgoData store a `datenum` (day 1.0 is 0000-01-01, `units` empty) ; 
+in that case the numbers are rewritten (`datenum - $(Int(DATENUM_OFFSET))`) and 
+the old placeholder `0.0` for a missing date becomes missing.
 
 Before writing, `prof_date` (read as a `datenum`) is compared with `prof_YYYYMMDD`
-from the same file. The attributes are only added if all profiles agree, otherwise
-the file is left alone (e.g. files written before ArgoData v0.1.10 use `datenum-1`),
-unless `force=true`.
+from the same file. The file is modified only if all profiles agree, unless `force=true`.
 
-Returns `:fixed`, `:already` (CF units are already there), `:mismatch` (not modified),
+Returns `:converted`, `:already` (current convention, not modified), `:mismatch` (not modified),
 or `:no_check` (no `prof_YYYYMMDD` to check against ; not modified unless `force=true`).
+Make a copy of precious files first.
 """
-function fix_prof_date_units!(fil::String; force=false)
+function convert_prof_date!(fil::String; force=false)
     NCDataset(fil,"a") do ds
         v=ds["prof_date"].var
-        get(v.attrib,"units","")==DATENUM_UNITS && return :already
-        status=:fixed
+        get(v.attrib,"units","")==DATE_UNITS && return :already
+        d=v[:]
         if haskey(ds,"prof_YYYYMMDD")
-            d=v[:]; y=ds["prof_YYYYMMDD"].var[:]
+            y=ds["prof_YYYYMMDD"].var[:]
             offsets=Set{Int}()
             for i in eachindex(d)
                 (ismissing(d[i])||ismissing(y[i])||d[i]==0||y[i]==0) && continue
@@ -230,9 +231,11 @@ function fix_prof_date_units!(fil::String; force=false)
         else
             force || return :no_check
         end
-        v.attrib["units"]=DATENUM_UNITS
-        v.attrib["calendar"]=DATENUM_CALENDAR
-        return status
+        v[:]=[(ismissing(x)||x==0) ? missing : x-DATENUM_OFFSET for x in d]
+        v.attrib["units"]=DATE_UNITS
+        v.attrib["calendar"]=DATE_CALENDAR
+        v.attrib["long_name"]=DATE_LONG_NAME
+        return :converted
     end
 end
 
@@ -363,7 +366,7 @@ function format(meta,gridded_fields,input_file,output_file="")
     
         ##
         
-        if sum( (!isnan).(prof_σT) )>0
+        if sum( (!isnan).(prof_σT) )>0 && !ismissing(prof.date[1])
             (fac0,fac1,rec0,rec1)=GriddedFields.monthly_climatology_factors(prof.date[1])
 
             GriddedFields.interp_h(T[rec0],📚.f,📚.i,📚.j,📚.w,tmp0)

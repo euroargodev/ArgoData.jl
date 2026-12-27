@@ -54,31 +54,39 @@ end
     @test isa(mp,MITprofStandard)
 
     #BEGIN prof_date tests
-    @testset "prof_date (datenum, CF units)" begin
+    @testset "prof_date (days since 2000-01-01, CF units)" begin
         DT=Dates.DateTime
         src=NCDatasets.NCDataset(input_file)["JULD"][:]
 
-        # convention : day 1.0 is 0000-01-01, so 1970-01-01 is 719529.0
+        # convention : days since 2000-01-01 (negative before), legacy datenum kept for old files
+        @test ArgoData.datetime2days(DT(2000,1,1))==0.0
+        @test ArgoData.datetime2days(DT(2000,1,2,12))==1.5
+        @test ArgoData.datetime2days(DT(1970,1,1))==-10957.0
+        @test ArgoData.days2datetime(-10957.0)==DT(1970,1,1)
         @test ArgoData.datenum(DT(1970,1,1))==719529.0
-        @test ArgoData.datenum(DT(0,1,1))==1.0
+        @test ArgoData.datenum(DT(2000,1,1))==ArgoData.DATENUM_OFFSET
         @test ArgoData.datenum2datetime(719529.0)==DT(1970,1,1)
         for t in (DT(1997,7,29,20,3),DT(2024,12,31,23,59,59),DT(1999,2,28,12))
+            @test ArgoData.days2datetime(ArgoData.datetime2days(t))==t
             @test ArgoData.datenum2datetime(ArgoData.datenum(t))==t
+            @test ArgoData.datetime2days(t)≈ArgoData.datenum(t)-ArgoData.DATENUM_OFFSET atol=1e-8
         end
 
         # last day of the year used to fall into the next year
         f=GriddedFields.monthly_climatology_factors
-        @test all(f(ArgoData.datenum(DT(1970,12,31))) .== f(DT(1970,12,31)))
-        @test all(f(ArgoData.datenum(DT(1970,6,15,6))) .== f(DT(1970,6,15,6)))
+        @test all(f(ArgoData.datetime2days(DT(1970,12,31))) .== f(DT(1970,12,31)))
+        @test all(f(ArgoData.datetime2days(DT(1970,6,15,6))) .== f(DT(1970,6,15,6)))
+        @test all(f(ArgoData.datetime2days(DT(2003,12,31))) .== f(DT(2003,12,31)))
 
-        # new file : CF units, NCDatasets decodes to DateTime, equal to Argo JULD ; numbers are datenum
+        # new file : CF units, NCDatasets decodes to DateTime, equal to Argo JULD
         NCDatasets.NCDataset(output_file) do ds
             v=ds["prof_date"]
-            @test v.var.attrib["units"]==ArgoData.DATENUM_UNITS
-            @test v.var.attrib["calendar"]==ArgoData.DATENUM_CALENDAR
+            @test v.var.attrib["units"]==ArgoData.DATE_UNITS
+            @test v.var.attrib["calendar"]==ArgoData.DATE_CALENDAR
+            @test v.var.attrib["long_name"]==ArgoData.DATE_LONG_NAME
             @test eltype(v)==Union{Missing,DT}
             @test Array(v)==src
-            @test ArgoData.datenum.(src)==collect(skipmissing(v.var[:]))
+            @test ArgoData.datetime2days.(src)==collect(skipmissing(v.var[:]))
         end
 
         # readers
@@ -90,40 +98,50 @@ end
             f1=tempname()*".nc"
             MITprof.write(f1,mps)
             NCDatasets.NCDataset(f1) do ds
-                n=(isa(mps,Array) ? 2 : 1)*length(src)
-                @test length(ds["prof_date"])==n
-                @test Array(ds["prof_date"])==repeat(src,n÷length(src))
-                @test ds["prof_date"].var.attrib["units"]==ArgoData.DATENUM_UNITS
-                @test ds["prof_date"].var.attrib["calendar"]==ArgoData.DATENUM_CALENDAR
+                n=(isa(mps,Array) ? 2 : 1)
+                @test length(ds["prof_date"])==n*length(src)
+                @test Array(ds["prof_date"])==repeat(src,n)
+                @test ds["prof_date"].var.attrib["units"]==ArgoData.DATE_UNITS
+                @test ds["prof_date"].var.attrib["calendar"]==ArgoData.DATE_CALENDAR
             end
         end
 
-        # in-place fix of files written without CF units
+        # older files (datenum, empty units) : read as numbers, then converted in place
         f2=tempname()*".nc"; cp(output_file,f2)
         NCDatasets.NCDataset(f2,"a") do ds
-            ds["prof_date"].var.attrib["units"]=" "
-            delete!(ds["prof_date"].var.attrib,"calendar")
+            v=ds["prof_date"].var
+            v[:]=v[:] .+ ArgoData.DATENUM_OFFSET
+            v.attrib["units"]=" "
+            v.attrib["long_name"]="Julian day since Jan-1-0000"
+            delete!(v.attrib,"calendar")
         end
-        before=NCDatasets.NCDataset(f2) do ds; (ds["prof_date"].var[:],ds["prof_lon"][:]); end
         @test NCDatasets.NCDataset(f2) do ds; eltype(ds["prof_date"]); end==Union{Missing,Float64}
-        @test MITprof.fix_prof_date_units!(f2)==:fixed
+        f2r=tempname()*".nc"; cp(f2,f2r)   #MITprofStandard keeps its file open, so read a copy
+        @test ArgoData.toDateTime(MITprofStandard(f2r).date)==src
+        @test ArgoData.toDateTime(MITprofStandard(f2r,lazy=true).date)==src
+        lon0=NCDatasets.NCDataset(f2) do ds; ds["prof_lon"][:]; end
+        @test MITprof.convert_prof_date!(f2)==:converted
         NCDatasets.NCDataset(f2) do ds
-            @test isequal(ds["prof_date"].var[:],before[1])  #numbers unchanged
-            @test isequal(ds["prof_lon"][:],before[2])
+            @test eltype(ds["prof_date"])==Union{Missing,DT}
             @test Array(ds["prof_date"])==src
+            @test ds["prof_date"].var.attrib["units"]==ArgoData.DATE_UNITS
+            @test ds["prof_date"].var.attrib["calendar"]==ArgoData.DATE_CALENDAR
+            @test ds["prof_date"].var.attrib["long_name"]==ArgoData.DATE_LONG_NAME
+            @test isequal(ds["prof_lon"][:],lon0)
         end
-        @test MITprof.fix_prof_date_units!(f2)==:already
+        @test MITprof.convert_prof_date!(f2)==:already
 
-        # files in an older convention (no +1) are refused, unless forced
-        f3=tempname()*".nc"; cp(f2,f3)
+        # files whose dates do not match prof_YYYYMMDD are refused, unless forced
+        f3=tempname()*".nc"; cp(output_file,f3)
         NCDatasets.NCDataset(f3,"a") do ds
-            ds["prof_date"].var[:]=ds["prof_date"].var[:] .- 1
-            ds["prof_date"].var.attrib["units"]=" "
-            delete!(ds["prof_date"].var.attrib,"calendar")
+            v=ds["prof_date"].var
+            v[:]=v[:] .+ (ArgoData.DATENUM_OFFSET-1)   #datenum without the +1
+            v.attrib["units"]=" "
+            delete!(v.attrib,"calendar")
         end
-        @test MITprof.fix_prof_date_units!(f3)==:mismatch
+        @test MITprof.convert_prof_date!(f3)==:mismatch
         @test NCDatasets.NCDataset(f3) do ds; eltype(ds["prof_date"]); end==Union{Missing,Float64}
-        @test MITprof.fix_prof_date_units!(f3,force=true)==:fixed
+        @test MITprof.convert_prof_date!(f3,force=true)==:converted
     end
     #END prof_date tests
 

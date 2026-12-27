@@ -56,9 +56,10 @@ See the [ArgoData.jl docs](https://euroargodev.github.io/ArgoData.jl/dev/) for m
 ```
 using ArgoData.jl
 mp=MITprofStandard(list1[1])
-mp1=subset(mp, (year.(mp.date).>=1999) .* (year.(mp.date).<2000))
+year(mp)=Dates.year.(ArgoData.toDateTime(mp.date))
+mp1=subset(mp, BitVector((year(mp).>=1999) .* (year(mp).<2000)))
 mp=MITprofStandard(list1[2])
-mp2=subset(mp, (year.(mp.date).>=1999) .* (year.(mp.date).<2000))
+mp2=subset(mp, BitVector((year(mp).>=1999) .* (year(mp).<2000)))
 mp3=combine(mp1,mp2)
 ```
 """
@@ -90,7 +91,7 @@ else
 	tmp1=zeros(2)
 	for i in 1:size(cost,1)
 		ds=Dataset(joinpath(path0,"MITprof", cost.file[i]))
-		(y0,y1)=extrema(year.(ds["prof_date"][:]))
+		(y0,y1)=extrema(skipmissing(year.(ArgoData.toDateTime(ds["prof_date"]))))
 		#tmp1.=minmaxyears(ds["prof_YYYYMMDD"][:])
 		cost.y0[i]=y0
 		cost.y1[i]=y1
@@ -131,7 +132,7 @@ function subset(mp::MITprofStandard,selection::BitVector)
 	ii=findall(selection)
 	if !isempty(ii)
 	    MITprofStandard(tempname()*"_MITprof.nc",
-	    mp.lon[ii],mp.lat[ii],mp.date[ii],mp.depth,mp.ID[ii],
+	    mp.lon[ii],mp.lat[ii],ArgoData.toDateTime(mp.date)[ii],mp.depth,mp.ID[ii],
 	    mp.T[ii,:],mp.Te[ii,:],mp.Tw[ii,:],
 	    mp.S[ii,:],mp.Se[ii,:],mp.Sw[ii,:])
 	else

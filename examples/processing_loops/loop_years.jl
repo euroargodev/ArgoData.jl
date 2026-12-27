@@ -10,9 +10,10 @@ using Distributed
 
     ```
     mp=MITprofStandard(list1[1])
-    mp1=subset(mp, (year.(mp.date).>=1999) .* (year.(mp.date).<2000))
+    year(mp)=Dates.year.(ArgoData.toDateTime(mp.date))
+    mp1=subset(mp, BitVector((year(mp).>=1999) .* (year(mp).<2000)))
     mp=MITprofStandard(list1[2])
-    mp2=subset(mp, (year.(mp.date).>=1999) .* (year.(mp.date).<2000))
+    mp2=subset(mp, BitVector((year(mp).>=1999) .* (year(mp).<2000)))
     mp3=combine(mp1,mp2)
     ```
     """
@@ -20,7 +21,7 @@ using Distributed
         ii=findall(selection)
         if !isempty(ii)
             MITprofStandard(tempname()*"_MITprof.nc",
-            mp.lon[ii],mp.lat[ii],mp.date[ii],mp.depth,mp.ID[ii],
+            mp.lon[ii],mp.lat[ii],ArgoData.toDateTime(mp.date)[ii],mp.depth,mp.ID[ii],
             mp.T[ii,:],mp.Te[ii,:],mp.Tw[ii,:],
             mp.S[ii,:],mp.Se[ii,:],mp.Sw[ii,:])
         else
@@ -57,50 +58,6 @@ using Distributed
     sublist(list,y0,y1) = list.file[findall( (list.y0.<=y0).*(list.y1.>=y1) )]
     sublist(list,y0) = sublist(list,y0,y0)
 
-    function write(fil::String,mp,mpref)
-
-        iPROF = size(mp.T,1) 
-        iDEPTH = size(mp.T,2)
-
-        NCDataset(fil,"c") do ds
-            defDim(ds,"iPROF",iPROF)
-            defDim(ds,"iDEPTH",iDEPTH)
-            ds.attrib["title"] = "MITprof file created by ArgoData.jl"
-        end
-
-        list_variables=(:lon,:lat,:date,:depth,:T,:Te,:Tw,:S,:Se,:Sw)
-        [ArgoData.MITprof.defVar_fromVar(fil,getfield(mpref,var)) for var in list_variables]
-        
-        ds=NCDataset(fil,"a")
-
-        for var in list_variables
-            tmp=getfield(mp,var)
-            tmpref=getfield(mpref,var)
-            if ndims(tmp)==1
-                ds[name(tmpref)].=tmp
-            else
-                ds[name(tmpref)].=tmp
-            end
-        end
-        
-        #add ID, YYYYMMDD, HHMMSS
-        
-        t=Dates.julian2datetime.(Dates.datetime2julian(DateTime(0,1,1)) .+mp.date)
-        ymd=Dates.year.(t)*1e4+Dates.month.(t)*1e2+Dates.day.(t)
-        hms=Dates.hour.(t)*1e4+Dates.minute.(t)*1e2+Dates.second.(t)
- 
-        defVar(ds,"prof_ID",Int64,("iPROF",))
-        defVar(ds,"prof_YYYYMMDD",Float64,("iPROF",))
-        defVar(ds,"prof_HHMMSS",Float64,("iPROF",))
-
-        ds["prof_YYYYMMDD"].=ymd
-        ds["prof_HHMMSS"].=ymd
-#        ds["prof_ID"].=parse.(Int,mp.ID)
-        ds["prof_ID"].=Int.(mp.ID)
-
-        close(ds)
-    end
-
     ##
 
     path0="/tmp/Argo_MITprof_files/"
@@ -125,17 +82,16 @@ end #@everywhere begin
     mps=MITprofStandard[]
     for fil in list2
         mp=MITprofStandard(	joinpath(path0,"MITprof",fil) )
-        da=Dates.julian2datetime.(Dates.datetime2julian(DateTime(0,1,1)) .+mp.date)
-        mp=subset(mp, BitVector(year.(da).==YEAR))
+        da=ArgoData.toDateTime(mp.date) #from datenum (older files) or already DateTime
+        mp=subset(mp, BitVector(coalesce.(year.(da).==YEAR,false)))
         (!ismissing(mp))&&(!isempty(mp.lon)) ? push!(mps,mp) : nothing #println("skip $(fil)")
     end
 
     if !isempty(mps)
         println("year $(YEAR) step 2")
         mpc=combine(mps)
-        mpref=MITprofStandard(list1[1])
         fil=joinpath(output_path,"MITprof_Argo_$(YEAR).nc")
         println(fil)
-        write(fil,mpc,mpref)
+        ArgoData.MITprof.write(fil,mpc)
     end
 end

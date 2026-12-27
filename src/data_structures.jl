@@ -9,7 +9,8 @@ using Dates
 
 Container for a multivariate profile read from a GDAC Argo file.
 
-- 1D arrays: lon,lat,date,ymd,hms,pnum_txt,direc,DATA_MODE,isBAD
+- 1D arrays: lon,lat,ymd,hms,pnum_txt,direc,DATA_MODE,isBAD
+- scalar: date (`DateTime`, or `missing`)
 - 2D arrays: T,S,pressure,depth,T_ERR,SERR
 """
 struct ProfileNative
@@ -94,6 +95,11 @@ end
 
 Create a `MITprofStandard` view of an MITprof file.
 
+With `lazy=false` (default) all fields are arrays, and `date` is always a vector of `DateTime` 
+(files with empty `units` store a `datenum` ; those are converted, see `toDateTime`).
+With `lazy=true` the fields are NetCDF variables, so `date` is a `DateTime` vector only if 
+the file has CF time `units` (see `MITprof.convert_prof_date!` for older files).
+
 ```
 fil="nc/5903955_MITprof.nc"
 mp=MITprof.MITprofStandard(fil)
@@ -126,13 +132,71 @@ function MITprofStandard(fil::String; lazy=false)
     else
     MITprofStandard(fil,
         Array(ds["prof_lon"]),Array(ds["prof_lat"]),
-        Array(da),Array(ds["prof_depth"]),ID,
+        toDateTime(Array(da)),Array(ds["prof_depth"]),ID,
         Array(ds["prof_T"]),Array(ds[Te]),Array(ds["prof_Tweight"]),
         Array(ds["prof_S"]),Array(ds[Se]),Array(ds["prof_Sweight"]))
     end
 end
 
-toDateTime(dt::NCDatasets.CFVariable)=Dates.julian2datetime.(dt.+Dates.datetime2julian(DateTime("000-01-01", "yyyy-mm-dd")))
+## MITprof `prof_date` convention : days since 2000-01-01T00:00:00 (proleptic Gregorian, UTC).
+## This is the single place where that convention is defined. Dates before 2000 are negative.
+## Older files (ArgoData < this change, and MATLAB MITprof) store a MATLAB `datenum` instead,
+## i.e. day 1.0 is 0000-01-01 (so 1970-01-01 is 719529.0), with empty `units`.
+
+"Reference date of `prof_date` : `datetime2days(DATE_EPOCH)==0.0`"
+const DATE_EPOCH = DateTime(2000,1,1)
+"CF `units` of `prof_date`"
+const DATE_UNITS = "days since 2000-01-01 00:00:00"
+"CF `calendar` of `prof_date` ; proleptic since Julia `DateTime` is (`standard` mixes in the Julian calendar before 1582)."
+const DATE_CALENDAR = "proleptic_gregorian"
+"`long_name` of `prof_date`"
+const DATE_LONG_NAME = "Days since Jan-1-2000 (UTC)"
+
+"""
+    datetime2days(t::DateTime)
+
+Day number of `t` in the `prof_date` convention (days since `DATE_EPOCH`, negative before it).
+"""
+datetime2days(t::DateTime)=(t-DATE_EPOCH).value/86400/1000
+
+"""
+    days2datetime(d)
+
+Inverse of `datetime2days` (millisecond resolution).
+"""
+days2datetime(d)=DATE_EPOCH+Millisecond(round(Int64,d*86_400_000))
+
+## legacy convention (MATLAB `datenum`) : only used to read and convert older files
+
+"Legacy reference date : `datenum(DATENUM_EPOCH)==1.0`"
+const DATENUM_EPOCH = DateTime(0,1,1)
+"`datenum` of `DATE_EPOCH` ; add or subtract to go between the two conventions."
+const DATENUM_OFFSET = (DATE_EPOCH-DATENUM_EPOCH).value/86400/1000+1
+
+"""
+    datenum(t::DateTime)
+
+MATLAB-style day number of `t` (`datenum(DateTime(1970,1,1))==719529.0`).
+"""
+datenum(t::DateTime)=(t-DATENUM_EPOCH).value/86400/1000+1
+
+"""
+    datenum2datetime(d)
+
+Inverse of `datenum` (millisecond resolution).
+"""
+datenum2datetime(d)=DATENUM_EPOCH+Millisecond(round(Int64,(d-1)*86_400_000))
+
+"""
+    toDateTime(dt)
+
+Convert `prof_date` to `DateTime`. If NCDatasets already decoded it (CF `units`) it is passed 
+through as is. Plain numbers are taken to be `datenum` as in older files (empty `units`).
+"""
+toDateTime(dt::NCDatasets.CFVariable)=toDateTime(Array(dt))
+toDateTime(d::AbstractArray{<:Union{Missing,DateTime}})=d
+#0.0 is the placeholder for a missing date in older files ; the element type does not depend on the data
+toDateTime(d::AbstractArray)=Union{Missing,DateTime}[(ismissing(x)||x==0) ? missing : datenum2datetime(x) for x in d]
 
 blue_color=:yellow
 

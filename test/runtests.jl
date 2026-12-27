@@ -1,6 +1,6 @@
 
 using ArgoData, Test, Suppressor
-import MeshArrays, Climatology, Dates, CairoMakie
+import MeshArrays, Climatology, Dates, CairoMakie, NCDatasets
 
 ENV["DATADEPS_ALWAYS_ACCEPT"]=true
 clim_path=Climatology.MITPROFclim_download()
@@ -48,10 +48,379 @@ end
 	
     mp=MITprofStandard(output_file,lazy=true)
     MITprof.write(tempname()*".nc",mp)
+    mp=MITprofStandard(output_file,lazy=false)
     MITprof.write(tempname()*".nc",[mp,mp])
     show(mp)
 
     @test isa(mp,MITprofStandard)
+
+    #BEGIN prof_date tests
+    @testset "prof_date (days since 2000-01-01, CF units)" begin
+        DT=Dates.DateTime
+        src=NCDatasets.NCDataset(input_file)["JULD"][:]
+
+        # convention : days since 2000-01-01 (negative before), legacy datenum kept for old files
+        @test ArgoData.datetime2days(DT(2000,1,1))==0.0
+        @test ArgoData.datetime2days(DT(2000,1,2,12))==1.5
+        @test ArgoData.datetime2days(DT(1970,1,1))==-10957.0
+        @test ArgoData.days2datetime(-10957.0)==DT(1970,1,1)
+        @test ArgoData.datenum(DT(1970,1,1))==719529.0
+        @test ArgoData.datenum(DT(2000,1,1))==ArgoData.DATENUM_OFFSET
+        @test ArgoData.datenum2datetime(719529.0)==DT(1970,1,1)
+        for t in (DT(1997,7,29,20,3),DT(2024,12,31,23,59,59),DT(1999,2,28,12))
+            @test ArgoData.days2datetime(ArgoData.datetime2days(t))==t
+            @test ArgoData.datenum2datetime(ArgoData.datenum(t))==t
+            @test ArgoData.datetime2days(t)≈ArgoData.datenum(t)-ArgoData.DATENUM_OFFSET atol=1e-8
+        end
+
+        # last day of the year used to fall into the next year
+        f=GriddedFields.monthly_climatology_factors
+        @test all(f(ArgoData.datetime2days(DT(1970,12,31))) .== f(DT(1970,12,31)))
+        @test all(f(ArgoData.datetime2days(DT(1970,6,15,6))) .== f(DT(1970,6,15,6)))
+        @test all(f(ArgoData.datetime2days(DT(2003,12,31))) .== f(DT(2003,12,31)))
+
+        # new file : CF units, NCDatasets decodes to DateTime, equal to Argo JULD
+        NCDatasets.NCDataset(output_file) do ds
+            v=ds["prof_date"]
+            @test v.var.attrib["units"]==ArgoData.DATE_UNITS
+            @test v.var.attrib["calendar"]==ArgoData.DATE_CALENDAR
+            @test v.var.attrib["long_name"]==ArgoData.DATE_LONG_NAME
+            @test eltype(v)==Union{Missing,DT}
+            @test Array(v)==src
+            @test ArgoData.datetime2days.(src)==collect(skipmissing(v.var[:]))
+        end
+
+        # readers
+        @test ArgoData.toDateTime(MITprofStandard(output_file).date)==src
+        @test ArgoData.toDateTime(mp.date)==src
+
+        # MITprof.write keeps date values, units and calendar
+        for mps in (mp,[mp,mp])
+            f1=tempname()*".nc"
+            MITprof.write(f1,mps)
+            NCDatasets.NCDataset(f1) do ds
+                n=(isa(mps,Array) ? 2 : 1)
+                @test length(ds["prof_date"])==n*length(src)
+                @test Array(ds["prof_date"])==repeat(src,n)
+                @test ds["prof_date"].var.attrib["units"]==ArgoData.DATE_UNITS
+                @test ds["prof_date"].var.attrib["calendar"]==ArgoData.DATE_CALENDAR
+            end
+        end
+
+        # older files (datenum, empty units) : read as numbers, then converted in place
+        f2=tempname()*".nc"; cp(output_file,f2)
+        NCDatasets.NCDataset(f2,"a") do ds
+            v=ds["prof_date"].var
+            v[:]=v[:] .+ ArgoData.DATENUM_OFFSET
+            v.attrib["units"]=" "
+            v.attrib["long_name"]="Julian day since Jan-1-0000"
+            delete!(v.attrib,"calendar")
+        end
+        @test NCDatasets.NCDataset(f2) do ds; eltype(ds["prof_date"]); end==Union{Missing,Float64}
+        f2r=tempname()*".nc"; cp(f2,f2r)   #MITprofStandard keeps its file open, so read a copy
+        @test ArgoData.toDateTime(MITprofStandard(f2r).date)==src
+        @test ArgoData.toDateTime(MITprofStandard(f2r,lazy=true).date)==src
+        lon0=NCDatasets.NCDataset(f2) do ds; ds["prof_lon"][:]; end
+        @test MITprof.convert_prof_date!(f2)==:converted
+        NCDatasets.NCDataset(f2) do ds
+            @test eltype(ds["prof_date"])==Union{Missing,DT}
+            @test Array(ds["prof_date"])==src
+            @test ds["prof_date"].var.attrib["units"]==ArgoData.DATE_UNITS
+            @test ds["prof_date"].var.attrib["calendar"]==ArgoData.DATE_CALENDAR
+            @test ds["prof_date"].var.attrib["long_name"]==ArgoData.DATE_LONG_NAME
+            @test isequal(ds["prof_lon"][:],lon0)
+        end
+        @test MITprof.convert_prof_date!(f2)==:already
+
+        # files whose dates do not match prof_YYYYMMDD are refused, unless forced
+        f3=tempname()*".nc"; cp(output_file,f3)
+        NCDatasets.NCDataset(f3,"a") do ds
+            v=ds["prof_date"].var
+            v[:]=v[:] .+ (ArgoData.DATENUM_OFFSET-1)   #datenum without the +1
+            v.attrib["units"]=" "
+            delete!(v.attrib,"calendar")
+        end
+        @test MITprof.convert_prof_date!(f3)==:mismatch
+        @test NCDatasets.NCDataset(f3) do ds; eltype(ds["prof_date"]); end==Union{Missing,Float64}
+        @test MITprof.convert_prof_date!(f3,force=true)==:converted
+    end
+    #END prof_date tests
+
+    #BEGIN prof_depth tests
+    @testset "MITprof.write : prof_depth" begin
+        depth0=NCDatasets.NCDataset(output_file) do ds; ds["prof_depth"][:]; end
+        @test !any(ismissing.(depth0))
+        for mps in (mp,[mp,mp])
+            f1=tempname()*".nc"
+            MITprof.write(f1,mps)
+            NCDatasets.NCDataset(f1) do ds
+                @test isequal(ds["prof_depth"][:],depth0)
+                @test ds["prof_depth"].var.attrib["units"]=="m"
+            end
+        end
+        # inputs with different depth levels are refused
+        mp2=MITprofStandard(output_file)
+        mp3=MITprofStandard(mp2.filename,mp2.lon,mp2.lat,mp2.date,mp2.depth .+ 1.0,mp2.ID,
+            mp2.T,mp2.Te,mp2.Tw,mp2.S,mp2.Se,mp2.Sw)
+        @test_throws ErrorException MITprof.write(tempname()*".nc",[mp2,mp3])
+    end
+    #END prof_depth tests
+
+    #BEGIN eager write tests
+    @testset "MITprof.write : eager and lazy inputs" begin
+        src=NCDatasets.NCDataset(input_file)["JULD"][:]
+        mp_eager=MITprofStandard(output_file)              #Arrays
+        mp_lazy=MITprofStandard(output_file,lazy=true)     #CFVariables
+        @test !isa(mp_eager.lon,NCDatasets.CFVariable)
+        @test isa(mp_lazy.lon,NCDatasets.CFVariable)
+
+        f_eager=tempname()*".nc"; MITprof.write(f_eager,mp_eager)
+        f_lazy=tempname()*".nc"; MITprof.write(f_lazy,mp_lazy)
+        vars=("prof_lon","prof_lat","prof_date","prof_depth","prof_T","prof_Testim","prof_Tweight",
+              "prof_S","prof_Sestim","prof_Sweight")
+        NCDatasets.NCDataset(f_eager) do d1
+        NCDatasets.NCDataset(f_lazy) do d2
+        NCDatasets.NCDataset(output_file) do d0
+            for v in vars
+                @test haskey(d1,v)
+                @test isequal(Array(d1[v]),Array(d2[v]))         #eager == lazy
+                @test isequal(Array(d1[v]),Array(d0[v]))         #and == the original file
+                @test NCDatasets.dimnames(d1[v])==NCDatasets.dimnames(d0[v])
+                @test d1[v].var.attrib["units"]==d0[v].var.attrib["units"]
+                @test d1[v].var.attrib["long_name"]==d0[v].var.attrib["long_name"]
+            end
+            @test d1["prof_date"].var.attrib["calendar"]==ArgoData.DATE_CALENDAR
+            @test !any(ismissing.(d1["prof_depth"][:]))
+        end;end;end
+
+        # several eager inputs, and mixing eager with lazy
+        f3=tempname()*".nc"; MITprof.write(f3,[mp_eager,mp_lazy])
+        NCDatasets.NCDataset(f3) do ds
+            n=length(mp_eager.lon)
+            @test length(ds["prof_lon"])==2*n
+            @test Array(ds["prof_date"])==repeat(src,2)
+            @test isequal(ds["prof_T"][1:n,:],ds["prof_T"][n+1:2n,:])
+            @test isequal(ds["prof_depth"][:],mp_eager.depth)
+        end
+
+        # inputs read from older files (datenum, empty units) are written in the current convention
+        f4=tempname()*".nc"; cp(output_file,f4)
+        NCDatasets.NCDataset(f4,"a") do ds
+            v=ds["prof_date"].var
+            v[:]=v[:] .+ ArgoData.DATENUM_OFFSET
+            v.attrib["units"]=" "; delete!(v.attrib,"calendar")
+        end
+        for lazy in (false,true)
+            f5=tempname()*".nc"; MITprof.write(f5,MITprofStandard(f4,lazy=lazy))
+            NCDatasets.NCDataset(f5) do ds
+                @test Array(ds["prof_date"])==src
+                @test ds["prof_date"].var.attrib["units"]==ArgoData.DATE_UNITS
+            end
+        end
+    end
+    #END eager write tests
+
+    #BEGIN write id and time tests
+    @testset "MITprof.write : prof_ID, prof_YYYYMMDD, prof_HHMMSS" begin
+        src=NCDatasets.NCDataset(input_file)["JULD"][:]
+        for lazy in (false,true)
+            mpx=MITprofStandard(output_file,lazy=lazy)
+            f1=tempname()*".nc"; MITprof.write(f1,mpx)
+            NCDatasets.NCDataset(f1) do d1
+            NCDatasets.NCDataset(output_file) do d0
+                #same set of variables as the file made by `MITprof.format`
+                @test Set(keys(d1))==Set(keys(d0))
+                for v in ("prof_ID","prof_YYYYMMDD","prof_HHMMSS")
+                    @test isequal(Array(d1[v]),Array(d0[v]))
+                    @test d1[v].var.attrib["long_name"]==d0[v].var.attrib["long_name"]
+                end
+                @test eltype(d1["prof_ID"].var)==eltype(d0["prof_ID"].var)
+            end;end
+            f1r=tempname()*".nc"; cp(f1,f1r)
+            mp_back=Test.@test_logs MITprofStandard(f1r)   #no "missing IDs" warning
+            @test mp_back.ID==mpx.ID
+        end
+
+        # [mp,mp] : IDs and times are concatenated
+        f2=tempname()*".nc"; MITprof.write(f2,[mp,mp])
+        NCDatasets.NCDataset(f2) do ds
+            @test length(ds["prof_ID"])==2*length(src)
+            @test all(Array(ds["prof_ID"]).==13857)
+            @test Array(ds["prof_YYYYMMDD"])[1:length(src)]==Array(ds["prof_YYYYMMDD"])[length(src)+1:end]
+        end
+
+        # a file written here can be checked and converted : legacy datenum + empty units -> :converted, not :no_check
+        f3=tempname()*".nc"; MITprof.write(f3,mp)
+        NCDatasets.NCDataset(f3,"a") do ds
+            v=ds["prof_date"].var
+            v[:]=v[:] .+ ArgoData.DATENUM_OFFSET
+            v.attrib["units"]=" "; delete!(v.attrib,"calendar")
+        end
+        @test MITprof.convert_prof_date!(f3)==:converted
+        NCDatasets.NCDataset(f3) do ds; @test Array(ds["prof_date"])==src; end
+    end
+    #END write id and time tests
+
+    #BEGIN datetime containers tests
+    @testset "dates are DateTime in ProfileNative and eager MITprofStandard" begin
+        src=NCDatasets.NCDataset(input_file)["JULD"][:]
+        # ProfileNative
+        NCDatasets.NCDataset(input_file) do ds
+            p=ArgoTools.GetOneProfile(ds,1)
+            @test isa(p.date,Dates.DateTime)
+            @test p.date==src[1]
+            @test p.ymd[1]==Dates.year(src[1])*1e4+Dates.month(src[1])*1e2+Dates.day(src[1])
+        end
+        # eager MITprofStandard : DateTime, also from a file with datenum + empty units
+        mpe=MITprofStandard(output_file)
+        @test eltype(mpe.date)==Union{Missing,Dates.DateTime}
+        @test mpe.date==src
+        f6=tempname()*".nc"; cp(output_file,f6)
+        NCDatasets.NCDataset(f6,"a") do ds
+            v=ds["prof_date"].var
+            v[:]=v[:] .+ ArgoData.DATENUM_OFFSET
+            v.attrib["units"]=" "; delete!(v.attrib,"calendar")
+        end
+        mpo=MITprofStandard(f6)
+        @test eltype(mpo.date)==Union{Missing,Dates.DateTime}
+        @test mpo.date==src
+        @test eltype(MITprofStandard(f6,lazy=true).date[:])==Union{Missing,Float64}  #lazy : as in the file
+        # 0.0 is the old placeholder for a missing date
+        @test ismissing(ArgoData.toDateTime([0.0])[1])
+        # a profile without date goes through `MITprof.write` and the climatology code
+        @test ismissing(ArgoData.toDateTime(Union{Missing,Float64}[missing])[1])
+    end
+    #END datetime containers tests
+
+    #BEGIN cf attributes tests
+    @testset "CF attributes (standard_name, coordinates)" begin
+        src=NCDatasets.NCDataset(input_file)["JULD"][:]
+        want=Dict("prof_lon"=>"longitude","prof_lat"=>"latitude","prof_date"=>"time","prof_depth"=>"depth",
+                  "prof_T"=>"sea_water_potential_temperature","prof_Testim"=>"sea_water_potential_temperature",
+                  "prof_S"=>"sea_water_practical_salinity")
+        f7=tempname()*".nc"; MITprof.write(f7,MITprofStandard(output_file))
+        for fil in (output_file,f7)   #from `MITprof.format` and from `MITprof.write`
+            NCDatasets.NCDataset(fil) do ds
+                for (v,sn) in want
+                    @test ds[v].var.attrib["standard_name"]==sn
+                end
+                @test ds["prof_depth"].var.attrib["positive"]=="down"
+                for v in ("prof_T","prof_S","prof_Testim","prof_Sestim","prof_Tweight","prof_Sweight")
+                    @test ds[v].var.attrib["coordinates"]=="prof_date prof_lat prof_lon prof_depth"
+                    for c in split(ds[v].var.attrib["coordinates"])
+                        @test haskey(ds,c)
+                    end
+                end
+                @test !haskey(ds.attrib,"featureType") && !haskey(ds.attrib,"Conventions")
+                @test Array(ds["prof_date"])==src       #still decoded to DateTime
+            end
+        end
+
+        # on an existing file, in place : data and units unchanged, idempotent
+        f8=tempname()*".nc"; cp(output_file,f8)
+        NCDatasets.NCDataset(f8,"a") do ds
+            for v in ("prof_lon","prof_T"), k in ("standard_name","coordinates")
+                haskey(ds[v].var.attrib,k) ? delete!(ds[v].var.attrib,k) : nothing
+            end
+        end
+        before=NCDatasets.NCDataset(f8) do ds; Dict(v=>(ds[v].var[:],ds[v].var.attrib["units"]) for v in ("prof_lon","prof_T","prof_date")); end
+        MITprof.add_cf_attributes!(f8); MITprof.add_cf_attributes!(f8)
+        NCDatasets.NCDataset(f8) do ds
+            @test ds["prof_lon"].var.attrib["standard_name"]=="longitude"
+            @test ds["prof_T"].var.attrib["standard_name"]=="sea_water_potential_temperature"
+            for v in ("prof_lon","prof_T","prof_date")
+                @test isequal(ds[v].var[:],before[v][1])
+                @test ds[v].var.attrib["units"]==before[v][2]
+            end
+        end
+    end
+    #END cf attributes tests
+
+    #BEGIN units tests
+    @testset "units strings are valid UDUNITS" begin
+        units=Dict("prof_lon"=>"degrees_east","prof_lat"=>"degrees_north","prof_depth"=>"m",
+            "prof_YYYYMMDD"=>"1","prof_HHMMSS"=>"1",
+            "prof_T"=>"degree_Celsius","prof_Testim"=>"degree_Celsius","prof_Tweight"=>"K-2",
+            "prof_S"=>"1","prof_Sestim"=>"1","prof_Sweight"=>"1",
+            "prof_date"=>ArgoData.DATE_UNITS)
+        f9=tempname()*".nc"; MITprof.write(f9,MITprofStandard(output_file))
+        for fil in (output_file,f9)   #from `MITprof.format` and from `MITprof.write`
+            NCDatasets.NCDataset(fil) do ds
+                for (v,u) in units
+                    @test ds[v].var.attrib["units"]==u
+                end
+                @test !haskey(ds["prof_ID"].var.attrib,"units")
+            end
+        end
+    end
+    #END units tests
+
+    #BEGIN temperature type tests
+    @testset "prof_T : potential or in situ temperature is documented" begin
+        pot="sea_water_potential_temperature"
+        # default : MITprof.format converts to potential temperature
+        NCDatasets.NCDataset(output_file) do ds
+            @test ds.attrib["temperature_type"]=="potential"
+            @test occursin("sw_ptmp",ds.attrib["potential_temperature_method"])
+            @test ds["prof_T"].var.attrib["standard_name"]==pot
+            @test ds["prof_T"].var.attrib["long_name"]=="Potential temperature"
+            @test ds["prof_Testim"].var.attrib["standard_name"]==pot
+            @test occursin("Potential",ds["prof_Testim"].var.attrib["long_name"])
+        end
+        # MITprof.write copies the record from the input file
+        f10=tempname()*".nc"; MITprof.write(f10,MITprofStandard(output_file))
+        NCDatasets.NCDataset(f10) do ds
+            @test ds.attrib["temperature_type"]=="potential"
+            @test ds["prof_T"].var.attrib["standard_name"]==pot
+            @test ds["prof_T"].var.attrib["long_name"]=="Potential temperature"
+        end
+        # no record (older file, or no input file on disk) : prof_T is not labeled, the atlas still is
+        mp0=MITprofStandard(output_file)
+        mp1=MITprofStandard(tempname()*"_MITprof.nc",mp0.lon,mp0.lat,mp0.date,mp0.depth,mp0.ID,
+            mp0.T,mp0.Te,mp0.Tw,mp0.S,mp0.Se,mp0.Sw)
+        f11=tempname()*".nc"; MITprof.write(f11,mp1)
+        NCDatasets.NCDataset(f11) do ds
+            @test !haskey(ds.attrib,"temperature_type")
+            @test !haskey(ds["prof_T"].var.attrib,"standard_name")
+            @test ds["prof_Testim"].var.attrib["standard_name"]==pot
+        end
+        # add_cf_attributes! on such a file : :unknown leaves prof_T alone, the default assumes potential
+        f12=tempname()*".nc"; cp(f11,f12)
+        MITprof.add_cf_attributes!(f12,temperature=:unknown)
+        NCDatasets.NCDataset(f12) do ds; @test !haskey(ds["prof_T"].var.attrib,"standard_name"); end
+        MITprof.add_cf_attributes!(f12)
+        NCDatasets.NCDataset(f12) do ds
+            @test ds["prof_T"].var.attrib["standard_name"]==pot
+            @test ds.attrib["temperature_type"]=="potential"
+        end
+        MITprof.add_cf_attributes!(f12,temperature=:insitu)
+        NCDatasets.NCDataset(f12) do ds
+            @test ds["prof_T"].var.attrib["standard_name"]=="sea_water_temperature"
+            @test ds.attrib["temperature_type"]=="in situ"
+        end
+        @test_throws ErrorException MITprof.add_cf_attributes!(f12,temperature=:other)
+        # in situ temperature : MITprof.format with TPOTfromTINSITU=false
+        f13=joinpath(mktempdir(),"13857_MITprof.nc")   #the writer takes the WMO number from the file name
+        meta=ArgoTools.meta(input_file,f13); meta["TPOTfromTINSITU"]=false
+        MITprof.format(meta,gridded_fields,input_file,f13)
+        NCDatasets.NCDataset(f13) do d13
+        NCDatasets.NCDataset(output_file) do d0
+            @test d13.attrib["temperature_type"]=="in situ"
+            @test !haskey(d13.attrib,"potential_temperature_method")
+            @test d13["prof_T"].var.attrib["standard_name"]=="sea_water_temperature"
+            @test d13["prof_T"].var.attrib["long_name"]=="In situ temperature"
+            @test d13["prof_Testim"].var.attrib["standard_name"]==pot   #the atlas is potential temperature
+            dT=collect(skipmissing(Array(d13["prof_T"]) .- Array(d0["prof_T"])))
+            @test all(>=(-1e-9),dT) && maximum(dT)>0.01   #in situ is warmer than potential temperature at depth
+        end;end
+        # a file of this kind keeps its type when rewritten by MITprof.write
+        f14=tempname()*".nc"; MITprof.write(f14,MITprofStandard(f13))
+        NCDatasets.NCDataset(f14) do ds
+            @test ds.attrib["temperature_type"]=="in situ"
+            @test ds["prof_T"].var.attrib["standard_name"]=="sea_water_temperature"
+        end
+    end
+    #END temperature type tests
 
     pth=dirname(output_file)
     fil=basename(output_file)

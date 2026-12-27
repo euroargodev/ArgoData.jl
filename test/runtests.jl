@@ -46,9 +46,9 @@ end
 
     @test isfile(output_file)
 	
-    mp=MITprofStandard(output_file)
-    MITprof.write(output_file*".tmp1",mp)
-    MITprof.write(output_file*".tmp2",[mp,mp])
+    mp=MITprofStandard(output_file,lazy=true)
+    MITprof.write(tempname()*".nc",mp)
+    MITprof.write(tempname()*".nc",[mp,mp])
     show(mp)
 
     @test isa(mp,MITprofStandard)
@@ -62,7 +62,9 @@ end
 
     Γ=MeshArrays.GridLoad(ID=:LLC90,option=:light)
     pth=MITprof.default_path
+
     files=MITprof.download(ids=5,path=pth) #ids=5 for 2002
+#    files=["MITprof_Argo_2002.nc"]
     df=MITprofAnalysis.csv_of_positions(pth,Γ,files[1])
     csv_file=joinpath(pth,"profile_positions.csv")
     MITprof.CSV.write(csv_file, df)

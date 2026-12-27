@@ -95,23 +95,24 @@ using Distributed
 
         ds["prof_YYYYMMDD"].=ymd
         ds["prof_HHMMSS"].=ymd
-        ds["prof_ID"].=parse.(Int,mp.ID)
+#        ds["prof_ID"].=parse.(Int,mp.ID)
+        ds["prof_ID"].=Int.(mp.ID)
 
         close(ds)
     end
 
     ##
 
-    path0="/projects/data/"
+    path0="/tmp/Argo_MITprof_files/"
 
     fil0=joinpath(path0,"MITprof_Argo.csv")
     list0=CSV.read(fil0,DataFrame)
 
-    list1=glob("MITprof_Argo/*.nc",path0)
+    list1=glob("MITprof/*.nc",path0)
 
-    output_path=joinpath(path0,"MITprof_Argo_yearly")
+    output_path=joinpath(path0,"MITprof_yearly")
 
-    year1=2017
+    year1=2000
 end #@everywhere begin
 
 
@@ -123,9 +124,9 @@ end #@everywhere begin
 
     mps=MITprofStandard[]
     for fil in list2
-        mp=MITprofStandard(	joinpath(path0,"MITprof_Argo",fil) )
+        mp=MITprofStandard(	joinpath(path0,"MITprof",fil) )
         da=Dates.julian2datetime.(Dates.datetime2julian(DateTime(0,1,1)) .+mp.date)
-        mp=subset(mp, (year.(da).==YEAR))
+        mp=subset(mp, BitVector(year.(da).==YEAR))
         (!ismissing(mp))&&(!isempty(mp.lon)) ? push!(mps,mp) : nothing #println("skip $(fil)")
     end
 

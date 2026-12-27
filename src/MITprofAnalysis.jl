@@ -103,7 +103,7 @@ function csv_of_positions(path,Γ,file="")
         output_file=list[ff]
         true ? println("output_file $(ff) is "*output_file) : nothing
 
-        mp=MITprofStandard(output_file)
+        mp=MITprofStandard(output_file,lazy=true)
 
 #        da=Dates.julian2datetime.(Dates.datetime2julian(DateTime(0,1,1)) .+mp.date[:])
 #        da=Dates.julian2datetime.(ds["prof_date"].+Dates.datetime2julian(DateTime("000-01-01", "yyyy-mm-dd")))
@@ -402,7 +402,7 @@ MITprofAnalysis.add_climatology_factors!(df)
 ```
 """
 function add_climatology_factors!(df)
-    (df.fac0,df.fac1,df.rec0,df.rec1)=monthly_climatology_factors(df.date)
+    (df.fac0,df.fac1,df.rec0,df.rec1)=monthly_climatology_factors(DateTime.(df.date))
 end
 
 """

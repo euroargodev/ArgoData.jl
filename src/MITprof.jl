@@ -358,7 +358,7 @@ files_list=GDAC.files_list(fil)
 MITprof.format_loop(gridded_fields,files_list,1:10)
 ```   
 """
-function format_loop(gridded_fields,files_list,II)
+function format_loop(gridded_fields,files_list,II; overwrite=false, verbose=true)
 
     pth0=joinpath(tempdir(),"Argo_MITprof_files")
     pth1=joinpath(pth0,"input")
@@ -366,9 +366,9 @@ function format_loop(gridded_fields,files_list,II)
 
     fil=joinpath(pth1,"ar_greylist.txt")
     isfile(fil) ? greylist=GDAC.grey_list(fil) : greylist=""
-
+    stat=zeros(size(files_list,1))
     for i in II
-        println(i)
+#       verbose ? println(i) : nothing
 
         wmo=string(files_list[i,:wmo])
         input_file=joinpath(pth1,files_list[i,:folder],wmo,wmo*"_prof.nc")
@@ -377,28 +377,36 @@ function format_loop(gridded_fields,files_list,II)
         meta=ArgoTools.meta(input_file,output_file)
         meta["greylist"]=greylist
 
+      if (!overwrite)&&isfile(output_file)
+        verbose ? println("already done = $(output_file)") : nothing
+        stat[i]=2
+      else
+        verbose ? println("starting $(output_file)") : nothing
         if isfile(input_file)
             ds=Dataset(input_file)
             if haskey(ds,"PSAL")*haskey(ds,"TEMP")
                 output_file=MITprof.format(meta,gridded_fields,input_file,output_file)
-                println("✔ $(wmo)")
+                stat[i]=1
+                verbose ? println("✔ $(wmo)") : nothing
             else
-                println(output_file[1:end-3])
+                verbose ? println(output_file[1:end-3]) : nothing
                 io = open(output_file[1:end-3]*".txt", "w")
                 Base.write(io, "Skipped file $(wmo) <- missing PSAL or TEMP\n")
                 close(io)
-
-                println("... skipping $(wmo)!")
+                stat[i]=-1
+                verbose ? println("... skipping $(wmo)") : nothing
             end
 
         else
             io = open(output_file[1:end-3]*".txt", "w")
             Base.write(io, "Skipped file $(wmo) <- no input file\n")
             close(io)
-
-            println("... skipping $(wmo)!")
+            stat[i]=-2
+            verbose ? println("... skipping $(wmo)") : nothing
         end
+      end
     end
+    stat
 end
 
 end

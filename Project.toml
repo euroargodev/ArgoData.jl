@@ -1,6 +1,6 @@
 name = "ArgoData"
 uuid = "9eb831cf-c491-48dc-bed4-6aca718df73c"
-version = "0.2.8"
+version = "0.2.9"
 authors = ["gaelforget <gforget@mit.edu>"]
 
 [deps]
@@ -47,7 +47,7 @@ ArgoDataPythonCallExt = ["PythonCall"]
 [compat]
 Bootstrap = "2"
 CSV = "0.10, 1"
-Climatology = "0.5, 0.6"
+Climatology = "0.5, 0.6, 0.7"
 Conda = "1"
 CondaPkg = "0.2"
 DataDeps = "0.7, 1"

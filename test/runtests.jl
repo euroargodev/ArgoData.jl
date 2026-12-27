@@ -145,6 +145,26 @@ end
     end
     #END prof_date tests
 
+    #BEGIN prof_depth tests
+    @testset "MITprof.write : prof_depth" begin
+        depth0=NCDatasets.NCDataset(output_file) do ds; ds["prof_depth"][:]; end
+        @test !any(ismissing.(depth0))
+        for mps in (mp,[mp,mp])
+            f1=tempname()*".nc"
+            MITprof.write(f1,mps)
+            NCDatasets.NCDataset(f1) do ds
+                @test isequal(ds["prof_depth"][:],depth0)
+                @test ds["prof_depth"].var.attrib["units"]=="m"
+            end
+        end
+        # inputs with different depth levels are refused
+        mp2=MITprofStandard(output_file)
+        mp3=MITprofStandard(mp2.filename,mp2.lon,mp2.lat,mp2.date,mp2.depth .+ 1.0,mp2.ID,
+            mp2.T,mp2.Te,mp2.Tw,mp2.S,mp2.Se,mp2.Sw)
+        @test_throws ErrorException MITprof.write(tempname()*".nc",[mp2,mp3])
+    end
+    #END prof_depth tests
+
     pth=dirname(output_file)
     fil=basename(output_file)
     nt,np,nz,cost=MITprofAnalysis.cost_functions(pth,"prof_T",fil)

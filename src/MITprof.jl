@@ -155,6 +155,12 @@ Create an MITprof file from a vector of MITprofStandard inputs.
 """
 function write(fil::String,mps::Vector{MITprofStandard})
 
+    #depth levels are shared by all profiles (no `iPROF` dimension) so they are written once
+    depth=rawvar(mps[1].depth)[:]
+    for mp in mps[2:end]
+        isequal(rawvar(mp.depth)[:],depth) || error("inputs to `MITprof.write` have different depth levels")
+    end
+
     nps=cumsum([size(mps[i].T,1) for i in 1:length(mps)])
 
     iPROF = nps[end]
@@ -175,6 +181,7 @@ function write(fil::String,mps::Vector{MITprofStandard})
 
     list_variables=(:lon,:lat,:date,:T,:Te,:Tw,:S,:Se,:Sw)
     ds=NCDataset(fil,"a")
+    ds[name(rawvar(mps[1].depth))].var[:]=depth
     for var in list_variables
         for ii in 1:length(mps)
             tmp=rawvar(getfield(mps[ii],var))

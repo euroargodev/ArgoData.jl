@@ -54,6 +54,73 @@ end
 
     @test isa(mp,MITprofStandard)
 
+    #BEGIN float inventory tests
+    @testset "GDAC.float_inventory (offline index fixtures)" begin
+        dir=mktempdir()
+        hdr="# Title : test index\n# Date of update : 20261228120000\n"
+        f_prof=joinpath(dir,"prof.txt")
+        write(f_prof,hdr*"file,date,latitude,longitude,ocean,profiler_type,institution,date_update\n"*
+            "meds/4902749/profiles/R4902749_001.nc,20200101000000,50.1,-140.2,P,846,ME,20200102000000\n"*
+            "aoml/13857/profiles/R13857_001.nc,19970729200300,0.267,-16.032,A,845,AO,20181011202855\n"*
+            "aoml/13857/profiles/R13857_002.nc,19970809192112,0.072,-17.659,A,845,AO,20181011202855\n"*
+            "aoml/2900/profiles/R2900_001.nc,20000101000000,0.0,0.0,A,845,AO,20000102000000\n")
+        f_sprof=joinpath(dir,"sprof.txt")
+        write(f_sprof,hdr*"file,date,latitude,longitude,ocean,profiler_type,institution,parameters,parameter_data_mode,date_update\n"*
+            "meds/4902749/profiles/SD4902749_001.nc,20200101000000,50.1,-140.2,P,846,ME,PRES TEMP PSAL DOXY,DDDD,20200102000000\n")
+        f_bprof=joinpath(dir,"bprof.txt")
+        write(f_bprof,hdr*"file,date,latitude,longitude,ocean,profiler_type,institution,parameters,parameter_data_mode,date_update\n"*
+            "bodc/1901234/profiles/BR1901234_001.nc,20100101000000,40.0,-30.0,A,846,BO,PRES NITRATE,RR,20100102000000\n"*
+            "meds/4902749/profiles/BD4902749_001.nc,20200101000000,50.1,-140.2,P,846,ME,PRES DOXY,DDD,20200102000000\n")
+
+        # comments and header are not data; folder and wmo come from the path
+        @test GDAC.index_floats(f_prof)==Set([("meds","4902749"),("aoml","13857"),("aoml","2900")])
+        @test GDAC.index_floats(f_bprof)==Set([("bodc","1901234"),("meds","4902749")])
+
+        f_csv=joinpath(dir,"inventory.csv")
+        df=GDAC.float_inventory(f_prof,f_sprof,f_bprof;csv_file=f_csv)
+        @test names(df)==["folder","wmo","prof","sprof","bprof"]
+        @test eltype(df.folder)==String && eltype(df.wmo)==String
+        @test eltype(df.prof)==Bool && eltype(df.sprof)==Bool && eltype(df.bprof)==Bool
+
+        # union of the three indexes, sorted by folder then numerically by wmo
+        @test df.folder==["aoml","aoml","bodc","meds"]
+        @test df.wmo==["2900","13857","1901234","4902749"]
+        @test df.prof==[true,true,false,true]
+        @test df.sprof==[false,false,false,true]
+        @test df.bprof==[false,false,true,true]
+
+        # deterministic : same table when called again
+        @test GDAC.float_inventory(f_prof,f_sprof,f_bprof)==df
+
+        # csv round trip (wmo must be read as String)
+        df2=GDAC.CSV.read(f_csv,GDAC.DataFrame;types=Dict(:wmo=>String))
+        @test df2.folder==df.folder && df2.wmo==df.wmo
+        @test df2.prof==df.prof && df2.sprof==df.sprof && df2.bprof==df.bprof
+
+        # no file written unless asked
+        n=length(readdir(dir)); GDAC.float_inventory(f_prof,f_sprof,f_bprof)
+        @test length(readdir(dir))==n
+
+        # compressed index
+        if !isnothing(Sys.which("gzip"))
+            f_gz=joinpath(dir,"bprof_copy.txt")
+            cp(f_bprof,f_gz); run(`gzip $(f_gz)`)
+            @test GDAC.index_floats(f_gz*".gz")==GDAC.index_floats(f_bprof)
+        end
+
+        # errors
+        @test_throws ErrorException GDAC.index_floats(joinpath(dir,"missing.txt"))
+        f_bad=joinpath(dir,"bad.txt")
+        write(f_bad,hdr*"file,date\nmeds/profiles\n")
+        @test_throws ErrorException GDAC.index_floats(f_bad)
+        write(f_bad,hdr*"file,date\nmeds/abc/profiles/x.nc,1\n")
+        @test_throws ErrorException GDAC.index_floats(f_bad)
+        write(f_bad,hdr*"foo,bar\n1,2\n")
+        @test_throws ErrorException GDAC.index_floats(f_bad)
+        @test_throws ErrorException GDAC.float_inventory(;root="file://"*joinpath(dir,"nowhere"))
+    end
+    #END float inventory tests
+
     #BEGIN prof_date tests
     @testset "prof_date (days since 2000-01-01, CF units)" begin
         DT=Dates.DateTime

@@ -143,6 +143,105 @@ function download_file(folder::String,wmo::Int,suff="prof",ftp="https://data-arg
 end
 
 """
+    index_floats(index_file::String)
+
+Read a GDAC profile index file (plain text or `.gz`) and return the set of floats that
+it mentions, as a `Set` of `(folder,wmo)` tuples of `String`s (e.g., `("meds","4902749")`).
+
+Comment lines (starting with `#`) are skipped and the header line gives the column names.
+Only the `file` column is read, e.g. `meds/4902749/profiles/R4902749_001.nc`, from which
+the DAC folder and the WMO number are the first two path components.
+An error is thrown if the file has no `file` column or if a path is malformed.
+"""
+function index_floats(index_file::String)
+    isfile(index_file) || error("GDAC index file not found : $(index_file)")
+    floats=Set{Tuple{String,String}}()
+    rows=try
+        CSV.Rows(index_file; comment="#", select=["file"], types=Dict("file"=>String), validate=false)
+    catch e
+        error("could not read a `file` column from GDAC index file $(index_file) : $(sprint(showerror,e))")
+    end
+    for (i,row) in enumerate(rows)
+        path=row.file
+        ismissing(path) && error("missing `file` entry in data row $(i) of $(index_file)")
+        parts=split(path,'/')
+        if length(parts)<3||isempty(parts[1])||isempty(parts[2])||!all(isdigit,parts[2])
+            error("malformed `file` entry in data row $(i) of $(index_file) : \"$(path)\"")
+        end
+        push!(floats,(String(parts[1]),String(parts[2])))
+    end
+    return floats
+end
+
+"""
+    float_inventory(prof_index,sprof_index,bprof_index; csv_file=nothing)
+
+Derive which data types are available for each float from three local GDAC index files
+(see [`index_floats`](@ref)): the core profile index (`prof`), the synthetic profile
+index (`sprof`) and the B-profile index (`bprof`). Files can be plain text or `.gz`.
+
+Returns a `DataFrame` with one row per `(folder,wmo)` found in at least one of the indexes,
+sorted by `folder` and then numerically by `wmo`, and with columns:
+
+- `folder` : DAC directory (`String`), e.g. `"meds"`
+- `wmo` : WMO float number (`String`), e.g. `"4902749"`
+- `prof`, `sprof`, `bprof` : `Bool`, `true` if the float has a record in the corresponding index
+
+The flags only say that the float appears in an index; the aggregate NetCDF files themselves
+are not checked. If `csv_file` is provided then the table is also written to that path.
+Note that `wmo` should be read back as a string, e.g.
+`CSV.read(csv_file,DataFrame;types=Dict(:wmo=>String))`.
+"""
+function float_inventory(prof_index::String,sprof_index::String,bprof_index::String;
+        csv_file::Union{String,Nothing}=nothing)
+    prof=index_floats(prof_index)
+    sprof=index_floats(sprof_index)
+    bprof=index_floats(bprof_index)
+
+    floats=sort!(collect(union(prof,sprof,bprof)),by=x->(x[1],parse(Int,x[2])))
+    df=DataFrame(
+        "folder" => String[x[1] for x in floats],
+        "wmo" => String[x[2] for x in floats],
+        "prof" => Bool[x in prof for x in floats],
+        "sprof" => Bool[x in sprof for x in floats],
+        "bprof" => Bool[x in bprof for x in floats])
+
+    isnothing(csv_file) || CSV.write(csv_file,df)
+    return df
+end
+
+"""
+    float_inventory(; root="https://data-argo.ifremer.fr/", csv_file=nothing)
+
+Download the three GDAC profile index files from `root` (compressed versions of
+`ar_index_global_prof.txt`, `argo_synthetic-profile_index.txt`, `argo_bio-profile_index.txt`)
+into a temporary folder, and then call `float_inventory` on them. The downloaded files are
+deleted afterwards. The index files are large (the first one is typically 100 MB or more).
+
+```
+using ArgoData
+inventory=GDAC.float_inventory(csv_file=joinpath(tempdir(),"Argo_float_inventory.csv"))
+```
+"""
+function float_inventory(;root::String="https://data-argo.ifremer.fr/",
+        csv_file::Union{String,Nothing}=nothing)
+    names=("ar_index_global_prof.txt.gz","argo_synthetic-profile_index.txt.gz","argo_bio-profile_index.txt.gz")
+    root=endswith(root,"/") ? root : root*"/"
+    mktempdir() do dir
+        files=map(names) do name
+            fil=joinpath(dir,name)
+            try
+                Downloads.download(root*name,fil)
+            catch e
+                error("could not download $(root*name) : $(sprint(showerror,e))")
+            end
+            fil
+        end
+        float_inventory(files...;csv_file=csv_file)
+    end
+end
+
+"""
     wget_geo(b::String,y::Int,m::Int)
 
 Download, using wget, Argo data files for one regional domain (b), year (y), and

@@ -73,7 +73,8 @@ end
 
 Create table (`DataFrame`) of the positions and dates obtained by looping through files in `path`. 
 Additional information such as float `ID`, position on the ECCO grid `pos`, number of 
-valid data points for T and S (`nbT` ,`nbS`).
+valid data points for T and S (`nbT` ,`nbS`). Profiles with a missing date are kept, with `date` 
+equal to `missing`, so that rows still match those of `csv_of_variables`; `subset` and `trim` leave them out.
 
 ```
 using ArgoData
@@ -107,14 +108,17 @@ function csv_of_positions(path,Γ,file="")
 
 #        da=Dates.julian2datetime.(Dates.datetime2julian(DateTime(0,1,1)) .+mp.date[:])
 #        da=Dates.julian2datetime.(ds["prof_date"].+Dates.datetime2julian(DateTime("000-01-01", "yyyy-mm-dd")))
-        da=if isa(mp.date[1],DateTime) 
-            DateTime.(mp.date[:])
+        #profiles with a missing date are kept (date is `missing`) so that rows match `csv_of_variables`
+        da0=mp.date[:]
+        da=if all(x->ismissing(x)||isa(x,DateTime),da0)
+            Union{Missing,DateTime}[x for x in da0]
         else
-            toDateTime(mp.date)
+            Union{Missing,DateTime}[x for x in toDateTime(da0)]   #older files : datenum
         end
 
-        y[ff,1]=year(minimum(da))
-        y[ff,2]=year(maximum(da))
+        dv=collect(skipmissing(da))
+        y[ff,1]=(isempty(dv) ? 0 : year(minimum(dv)))
+        y[ff,2]=(isempty(dv) ? 0 : year(maximum(dv)))
 
         #fix to avoid issue in prepare_interpolation
         (lon,lat)=(mp.lon[:],mp.lat[:])
@@ -124,7 +128,11 @@ function csv_of_positions(path,Γ,file="")
         
         (f,i,j,c)=MeshArrays.knn(Γ.XC,Γ.YC,lon,lat)
 
-        dim=(size(mp.T)==(length(mp.depth),length(mp.lon)) ? 1 : 2)
+        #sum over levels : the level dimension is found by name (`iDEPTH`) ; the array shape
+        #is only a fallback, since it is ambiguous when #profiles == #levels
+        dn=collect(dimnames(mp.T))
+        dim=( "iDEPTH" in dn ? findfirst(==("iDEPTH"),dn) :
+              (size(mp.T)==(length(mp.depth),length(mp.lon)) ? 1 : 2) )
         nbT=sum((!ismissing).(mp.T[:,:]),dims=dim)
         nbS=sum((!ismissing).(mp.S[:,:]),dims=dim)
 
@@ -403,6 +411,7 @@ end
     add_climatology_factors!(df)
 
 Add temporal interpolation factors (`rec0,rec1,fac0,fac1`) to DataFrame. 
+Rows with a missing date get `missing` factors (the columns are then `Union{Missing,...}`).
 
 ```
 df=CSV.read("csv/profile_positions.csv",DataFrame)
@@ -410,7 +419,18 @@ MITprofAnalysis.add_climatology_factors!(df)
 ```
 """
 function add_climatology_factors!(df)
-    (df.fac0,df.fac1,df.rec0,df.rec1)=monthly_climatology_factors(DateTime.(df.date))
+    ok=findall((!ismissing).(df.date))
+    if length(ok)==size(df,1)
+        (df.fac0,df.fac1,df.rec0,df.rec1)=monthly_climatology_factors(DateTime.(df.date))
+    else
+        tmp=monthly_climatology_factors(DateTime.(df.date[ok]))
+        for (name,x) in zip((:fac0,:fac1,:rec0,:rec1),tmp)
+            y=Vector{Union{Missing,eltype(x)}}(missing,size(df,1))
+            y[ok].=x
+            df[!,name]=y
+        end
+    end
+    df
 end
 
 """
@@ -447,7 +467,8 @@ end
 """
     subset(df;lons=(-180.0,180.0),lats=(-90.0,90.0),dates=())
 
-Subset of df that's within specified date and position ranges.    
+Subset of df that's within specified date and position ranges. 
+Profiles with a missing date are left out when `dates` is specified.
 
 ```
 df=CSV.read("csv/profile_positions.csv",DataFrame)
@@ -461,7 +482,7 @@ function subset(df::DataFrame;lons=(-180.0,180.0),lats=(-90.0,90.0),dates=())
     if !isempty(dates)
         df[ (df.lon .> lons[1]) .& (df.lon .<= lons[2]) .&
         (df.lat .> lats[1]) .& (df.lat .<= lats[2]) .&
-        (df.date .> dates[1]) .& (df.date .<= dates[2]) ,:]
+        coalesce.((df.date .> dates[1]) .& (df.date .<= dates[2]),false) ,:]
     else
         df[ (df.lon .> lons[1]) .& (df.lon .<= lons[2]) .&
         (df.lat .> lats[1]) .& (df.lat .<= lats[2]) ,:]
@@ -477,7 +498,7 @@ end
 """
     trim(df)
 
-Filter out data points that lack T, Te, etc.
+Filter out data points that lack T, Te, etc. (or a valid date).
 
 ```
 df=CSV.read("csv/profile_positions.csv",DataFrame)
@@ -492,19 +513,19 @@ if variable==:TS
     (!ismissing).(df.S) .& (!ismissing).(df.Se) .& (df.Sw.>0) .&
     (!isnan).(df.T) .& (!isnan).(df.Te) .&
     (!isnan).(df.S) .& (!isnan).(df.Se) .&
-    (df.date .> date_min) .& (df.date .< date_max)
+    coalesce.((df.date .> date_min) .& (df.date .< date_max),false)
     ,:]
 elseif variable==:T
     df[
     (!ismissing).(df.T) .& (!ismissing).(df.Te) .& (df.Tw.>0) .&
     (!isnan).(df.T) .& (!isnan).(df.Te) .&
-    (df.date .> date_min) .& (df.date .< date_max)
+    coalesce.((df.date .> date_min) .& (df.date .< date_max),false)
     ,:]
 elseif variable==:S
     df[
     (!ismissing).(df.S) .& (!ismissing).(df.Se) .& (df.Sw.>0) .&
     (!isnan).(df.S) .& (!isnan).(df.Se) .&
-    (df.date .> date_min) .& (df.date .< date_max)
+    coalesce.((df.date .> date_min) .& (df.date .< date_max),false)
     ,:]
 else
     error("unknown variable")
@@ -560,7 +581,7 @@ The result has columns `n` (count), `mean`, `median`, and the bootstrap estimate
 function stat_df(df::DataFrame,by::Symbol,va::Symbol)
     gdf=groupby(df,by)
     sdf=combine(gdf) do df
-       (n=size(df,1), mean=mean(df[:,va]), median=median(df[:,va]),
+       (n=size(df,1), mean=mean(df[:,va]), median=(isempty(df) ? NaN : median(df[:,va])),
        bias=bootbias(df[:,va]), err=bootstderr(df[:,va]))
     end
 

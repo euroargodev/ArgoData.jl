@@ -564,10 +564,60 @@ end
         df=DF(pos=[1,1,1,1,1,2,2],x=[1.0,2.0,3.0,4.0,100.0,5.0,7.0])
         s=MS.stat_df(df,:pos,:x)
         @test names(s)==["pos","n","mean","median","bias","err"]
+        #a window without profiles gives an empty DataFrame, not an error
+        s0=MS.stat_df(MA.DataFrame(pos=Int[],x=Float64[]),:pos,:x)
+        @test size(s0,1)==0 && names(s0)==names(s)
         @test s.n==[5,2] && s.median==[3.0,6.0] && s.mean[1]==22.0 && isnan(s.err[2])
         ar=Array{Union{Missing,Float64}}(missing,3)
         MS.stat_grid!(ar,df,:x,:median)
         @test ar[1]==3.0 && ar[2]==6.0 && ismissing(ar[3])
+    end
+
+    @testset "MITprofAnalysis : csv_of_positions (profiles = levels, missing date)" begin
+        MA=ArgoData.MITprofAnalysis
+        Γ=MeshArrays.GridLoad(ID=:LLC90,option=:light)
+        function mkprof(f,np,nz;nodate=Int[])
+            NCDatasets.NCDataset(f,"c") do ds
+                NCDatasets.defDim(ds,"iPROF",np); NCDatasets.defDim(ds,"iDEPTH",nz)
+                for (n,x) in (("prof_lon",range(-60,-40,np)),("prof_lat",range(10,30,np)))
+                    NCDatasets.defVar(ds,n,Float64,("iPROF",))[:]=collect(x)
+                end
+                v=NCDatasets.defVar(ds,"prof_date",Float64,("iPROF",),attrib=["units"=>ArgoData.DATE_UNITS,
+                    "calendar"=>ArgoData.DATE_CALENDAR,"_FillValue"=>-9999.0])
+                v[:]=[i in nodate ? missing : 7000.0+i for i in 1:np]
+                NCDatasets.defVar(ds,"prof_depth",Float64,("iDEPTH",))[:]=collect(1.0:nz)
+                NCDatasets.defVar(ds,"prof_ID",Int64,("iPROF",))[:]=fill(1234,np)
+                for n in ("prof_T","prof_Testim","prof_Tweight","prof_S","prof_Sestim","prof_Sweight")
+                    NCDatasets.defVar(ds,n,Float64,("iPROF","iDEPTH"),attrib=["_FillValue"=>-9999.0])[:,:]=
+                        [(n in ("prof_T","prof_S") && z>i ? missing : 1.0) for i in 1:np, z in 1:nz]  #profile i has i levels
+                end
+            end
+        end
+        d=mktempdir()
+        mkprof(joinpath(d,"sq.nc"),55,55,nodate=[3])   #as many profiles as levels
+        df=MA.csv_of_positions(d,Γ)
+        @test size(df,1)==55
+        @test df.nbT==collect(1:55) && df.nbS==collect(1:55)
+        @test ismissing(df.date[3]) && count(ismissing,df.date)==1 && !ismissing(df.date[4])
+        #rows still match csv_of_variables
+        csv=joinpath(d,"pos.csv"); MA.CSV.write(csv,df)
+        x=MA.csv_of_variables("prof_T",path=d,csv=csv)
+        @test [count(!ismissing,x[i,:]) for i in 1:55]==df.nbT
+        #missing dates survive the csv round trip, subset and trim leave them out
+        df1=MA.CSV.read(csv,MA.DataFrame)
+        @test ismissing(df1.date[3])
+        d0=Dates.DateTime(2000,1,1); d1=Dates.DateTime(2100,1,1)
+        @test size(MA.subset(df1,dates=(d0,d1)),1)==54
+        @test size(MA.subset(df1),1)==55
+        df1.T=fill(1.0,55); df1.Te=fill(1.0,55); df1.Tw=fill(1.0,55)
+        @test size(MA.trim(df1,:T),1)==54
+        #temporal factors : missing for the profile without a date, same as the all-valid case elsewhere
+        MA.add_climatology_factors!(df1)
+        @test ismissing(df1.fac0[3]) && ismissing(df1.rec0[3]) && !any(ismissing,df1.fac0[[1,2,4]])
+        @test all(df1.fac0[[1,2,4]].+df1.fac1[[1,2,4]].≈1.0)
+        ok=MA.DataFrame(date=df1.date[[1,2,4]])
+        MA.add_climatology_factors!(ok)
+        @test ok.fac0==df1.fac0[[1,2,4]] && ok.rec1==df1.rec1[[1,2,4]] && eltype(ok.rec0)==Int
     end
     #END geostats helpers tests
 

@@ -21,14 +21,15 @@ begin
 	import Pkg
 	Pkg.activate(mktempdir())
 	Pkg.develop(path=joinpath(@__DIR__,".."))
-	Pkg.add(["Climatology","MeshArrays","DataFrames","CSV","NCDatasets","Glob","CairoMakie","PlutoUI","Dates"])
+	Pkg.add(["Climatology","MeshArrays","DataFrames","CSV","NCDatasets","Glob","CairoMakie","PlutoUI","Dates","Statistics"])
 end
 
 # ╔═╡ 0fd31d69-5cad-49e5-8f2d-48c58b95d7bf
 begin
 	using ArgoData, DataFrames, PlutoUI, Dates
 	import Climatology, MeshArrays, CSV, NCDatasets, Glob
-	using CairoMakie: Figure, Axis, lines!, scatter!, barplot!, vlines!, xlims!, ylims!
+	using CairoMakie: Figure, Axis, lines!, scatter!, barplot!, hist!, vlines!, xlims!, ylims!
+	using Statistics
 end
 
 # ╔═╡ 3e53f57b-428e-45df-a2e9-02d4d6b7b70e
@@ -39,7 +40,7 @@ md"""# Argo geostatistics from MITprof files
 
 This notebook goes through the existing `ArgoData.jl` workflow for geostatistics (modules `MITprofAnalysis` and `MITprofStat`). It starts from MITprof files (one file per float, or one per year) and makes csv tables, then maps of statistics of the difference between Argo profiles and a climatology (`Td=T-Te` and `Sd=S-Se`).
 
-**In this version** : sections 1 to 3 (inputs, csv tables, status of the float array). Statistics, maps and checks come next.
+**In this version** : sections 1 to 4 (inputs, csv tables, status of the float array, one level with trimming). Statistics, maps and more checks come next.
 
 **Data** : a folder of MITprof files such as `MITprof_yearly/MITprof_Argo_2002.nc` (see `examples/processing_loops/loop_years.jl`) or `MITprof/<WMO>_prof.nc`. Nothing is downloaded, and nothing is written into that folder : the work folder below receives links to the selected files and all the csv files. To change the default folder, set the environment variable `ARGO_MITPROF_FOLDER` before starting Pluto.
 """
@@ -273,6 +274,123 @@ let
 	f
 end
 
+# ╔═╡ 29943559-0d4e-470c-8c71-ffea7a839fae
+md"""## 4. One level : anomalies and trimming
+
+`read_pos_level(level)` joins `profile_positions.csv` with `k<level>.csv`, and adds the anomalies `Td=T-Te` and `Sd=S-Se` (data minus the climatological estimate in the file) and the weighted anomalies `Tnd`, `Snd`. Two filters are then applied before any statistics :
+
+- `trim` removes the data points that lack `T` or `Te` (`S` or `Se`), have a weight that is not positive, or have no date ;
+- `trim_high_cost` removes the points where the cost `w*d^2` (weight times squared anomaly) is above `fcmax`.
+
+*Note* : `stat_driver` (section 5, later) reads the data with its own call to these two functions and uses `fcmax=5` ; it has no `fcmax` argument today. The slider below is for exploring the effect of the limit.
+"""
+
+# ╔═╡ 8217afd8-0264-42c8-be03-ea2f2bcb8987
+level_df = let
+	level_status
+	df = MITprofAnalysis.read_pos_level(level, path=work_status.folder)
+	MITprofAnalysis.add_climatology_factors!(df)
+	df
+end
+
+# ╔═╡ c256bad2-6ad5-4389-ba16-3ad997af397d
+begin
+	bind_varia = @bind varia Select([:T => "temperature (T, Td)", :S => "salinity (S, Sd)"])
+	bind_fcmax = @bind fcmax Slider([0.5, 1.0, 2.0, 3.0, 5.0, 8.0, 10.0, 20.0], default=5.0, show_value=true)
+	md"""**Variable** : $(bind_varia)
+
+	**fcmax**, the largest cost `w*d^2` that is kept : $(bind_fcmax)"""
+end
+
+# ╔═╡ 61c5a0c9-bf81-4ae8-ba96-4e2248d707d3
+funnel = let
+	df = level_df
+	(x, xe, xw, xd) = (varia==:T ? (:T,:Te,:Tw,:Td) : (:S,:Se,:Sw,:Sd))
+	#conditions of `trim`, counted here from the columns
+	ok_date = (!ismissing).(df.date)
+	ok_value = ok_date .& coalesce.(isfinite.(df[!,x]), false) .& coalesce.(isfinite.(df[!,xe]), false)
+	ok_weight = ok_value .& coalesce.(df[!,xw] .> 0, false)
+	#the package functions
+	trimmed = MITprofAnalysis.trim(df, varia)
+	kept = MITprofAnalysis.trim_high_cost(trimmed, varia, fcmax=fcmax)
+	cost = trimmed[!,xw] .* trimmed[!,xd].^2
+	dropped = trimmed[.!coalesce.(cost .<= fcmax, false), :]
+	counts = [nrow(df), sum(ok_date), sum(ok_value), sum(ok_weight), nrow(trimmed), nrow(kept)]
+	table = DataFrame(step=["profiles in the positions table", "with a date", "with finite $(x) and $(xe)", "with weight $(xw) > 0",
+		"left by trim", "left by trim_high_cost (fcmax = $(fcmax))"],
+		profiles=counts, percent=round.(100 .* counts ./ counts[1], digits=1))
+	(table=table, trimmed=trimmed, kept=kept, dropped=dropped, cols=(x,xd,xw),
+	 pass=(sum(ok_weight)==nrow(trimmed) && nrow(dropped)==nrow(trimmed)-nrow(kept)))
+end
+
+# ╔═╡ 4681e086-39c9-45bc-bb8c-3df3618820d2
+funnel.table
+
+# ╔═╡ d076cf92-2c4e-49bb-8644-cd745bc8aa46
+let
+	(x, xd, xw) = funnel.cols
+	d = collect(skipmissing(funnel.trimmed[!,xd]))
+	cost = collect(skipmissing(funnel.trimmed[!,xw] .* funnel.trimmed[!,xd].^2))
+	lim = quantile(abs.(d), 0.999)
+	f = Figure(size=(1000,380))
+	ax1 = Axis(f[1,1], xlabel=(varia==:T ? "°C" : "psu"),
+		title="$(xd) after trim : mean $(round(mean(d),digits=3)+0.0), median $(round(median(d),digits=3)+0.0)")
+	hist!(ax1, d[abs.(d) .<= lim], bins=range(-lim, lim, length=81))
+	ax2 = Axis(f[1,2], xlabel="cost w*d^2",
+		title="cost after trim : mean $(round(mean(cost),digits=2)), median $(round(median(cost),digits=2)) ($(count(>(20),cost)) above 20 not shown)")
+	hist!(ax2, cost[cost .<= 20], bins=range(0, 20, length=81))
+	vlines!(ax2, [fcmax], color=:red, linestyle=:dash)
+	f
+end
+
+# ╔═╡ d8141354-afd9-46e1-8fd4-674128be281d
+let
+	dr = funnel.dropped
+	n = nrow(dr)
+	idx = 1:max(1, n ÷ 20000):n
+	f = Figure(size=(1000,420))
+	ax = Axis(f[1,1], title="profiles dropped by the cost limit (fcmax = $(fcmax)) : $(n) in all, $(length(idx)) shown")
+	n>0 && scatter!(ax, dr.lon[idx], dr.lat[idx], markersize=3, color=:red)
+	xlims!(ax, -180, 180); ylims!(ax, -90, 90)
+	f
+end
+
+# ╔═╡ a737f831-1857-48e3-bd06-13191bc8a70a
+check_factors = let
+	df = level_df
+	ok = (!ismissing).(df.date)
+	(missing_dates=count(.!ok),
+	 pass = all(ismissing, df.fac0[.!ok]) && all(ismissing, df.rec0[.!ok]) &&
+	        all(x -> isapprox(x,1.0), df.fac0[ok] .+ df.fac1[ok]) &&
+	        all(x -> 1 <= x <= 12, df.rec0[ok]) && all(x -> 1 <= x <= 12, df.rec1[ok]))
+end
+
+# ╔═╡ 7446d004-4e1c-4e6c-9e82-c5ff31bb2855
+check_direct = let
+	nps = [NCDatasets.NCDataset(ds -> size(ds["prof_lon"],1), joinpath(work_status.folder,f)) for f in work_status.files]
+	offs = cumsum([0; nps[1:end-1]])
+	#value at `level`, whatever the order of the two dimensions
+	read_level(ds, name) = (v = ds[name]; a = Array(v); NCDatasets.dimnames(v)[1]=="iDEPTH" ? a[level,:] : a[:,level])
+	res = map(unique([1, length(nps)])) do i
+		NCDatasets.NCDataset(joinpath(work_status.folder, work_status.files[i])) do ds
+			rows = offs[i]+1:offs[i]+nps[i]
+			T = read_level(ds,"prof_T"); Te = read_level(ds,"prof_Testim")
+			S = read_level(ds,"prof_S"); Se = read_level(ds,"prof_Sestim")
+			(file=work_status.files[i], rows=length(rows),
+			 pass=(isequal(T, level_df.T[rows]) && isequal(T.-Te, level_df.Td[rows]) && isequal(S.-Se, level_df.Sd[rows])))
+		end
+	end
+	(files=DataFrame(res), names=join([r.file for r in res], " and "), pass=all(r.pass for r in res))
+end
+
+# ╔═╡ 4c88f83e-5224-4b5b-b8e0-96352dab9594
+md"""**Checks**
+
+- Counts : the profiles that satisfy the conditions of `trim`, counted here from the columns, are the ones `MITprofAnalysis.trim` leaves, and those kept and dropped by the cost limit add up to that total : $(funnel.pass ? "✔ agree" : "✘ DISAGREE")
+- Anomalies : `T`, `Td=T-Te` and `Sd=S-Se` at level $(level) equal the values read directly from the netcdf files, for $(check_direct.names) : $(check_direct.pass ? "✔ agree" : "✘ DISAGREE")
+- Time factors : `fac0+fac1=1`, months in 1 to 12, and `missing` for the $(check_factors.missing_dates) profile(s) without a date : $(check_factors.pass ? "✔ agree" : "✘ DISAGREE")
+"""
+
 # ╔═╡ Cell order:
 # ╟─b51114f2-c546-4dcb-9a55-6221777046fb
 # ╟─0fd31d69-5cad-49e5-8f2d-48c58b95d7bf
@@ -302,3 +420,13 @@ end
 # ╟─f7da9df7-e185-43ad-a97b-6e9a9a2d6496
 # ╠═ccc25109-49af-4452-8941-2701ce178142
 # ╠═41f2837b-66cf-4fe1-8a50-0b9644c3cc7b
+# ╟─29943559-0d4e-470c-8c71-ffea7a839fae
+# ╠═8217afd8-0264-42c8-be03-ea2f2bcb8987
+# ╠═c256bad2-6ad5-4389-ba16-3ad997af397d
+# ╠═61c5a0c9-bf81-4ae8-ba96-4e2248d707d3
+# ╠═4681e086-39c9-45bc-bb8c-3df3618820d2
+# ╠═d076cf92-2c4e-49bb-8644-cd745bc8aa46
+# ╠═d8141354-afd9-46e1-8fd4-674128be281d
+# ╠═a737f831-1857-48e3-bd06-13191bc8a70a
+# ╠═7446d004-4e1c-4e6c-9e82-c5ff31bb2855
+# ╟─4c88f83e-5224-4b5b-b8e0-96352dab9594

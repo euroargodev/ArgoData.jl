@@ -694,6 +694,9 @@ end
     G=GriddedFields.load()
     x=MITprofStat.stat_combine(G,10,:Td, 12,input_path=MITprof.default_path)
     @test !isempty(x)
+    xd=MITprofStat.stat_combine(G,10,:Td, 12,input_path=MITprof.default_path,sta=:median)
+    @test size(xd)==size(x) && !isequal(xd,x)
+    @test_throws ErrorException MITprofStat.stat_combine(G,10,:Td, 12,input_path=MITprof.default_path,sta=:nope)
 
     ##
     

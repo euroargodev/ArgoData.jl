@@ -735,6 +735,10 @@ end
 
 Call `stat_monthly!` with parameters from the `nmap` line of `joinpath(output_path,"argostats_mappings.nc")`.
 
+With `output_to_file=true` the statistics of all tiles (`n, mean, bias, err, median`) are appended to 
+`joinpath(output_path,"\$(varia)_k\$(level)_stats.csv")` whatever `sta` is, and `stat_combine` then 
+chooses which one to map. With `output_to_file=false`, `sta` selects the statistic in the returned array.
+
 
 ```
 P=( variable=:Td, level=10, nmap=1, sta=:mean, 
@@ -794,7 +798,7 @@ function stat_driver(; varia=:Td, level=1, nmap=1, sta=:none, reference=:OCCA1,
         do_append=(nmap==1 ? false : true)
 
         output_file2=joinpath(output_path,"$(varia)_k$(level)_stats.csv")
-        order_of_variables=["nmap","tile","nmon","nobs","y","m","n","mean","bias","err"]
+        order_of_variables=["nmap","tile","nmon","nobs","y","m","n","mean","bias","err","median"]  #median last : older files keep their column order
         x=CSV.read(output_file,DataFrame)
         x.tile.=Int.(x.tile); x.n.=Int.(x.n)
         x.nmon.=nmon; x.nobs.=nobs; x.nmap.=nmap;
@@ -812,7 +816,15 @@ function reset_year(d,ye=2999)
     DateTime(ye,D[2:end]...)
  end
 
-function stat_combine(G,level=1,varia=:Td, rec=120; input_path=default_path,func=(x->x))
+"""
+    stat_combine(G,level=1,varia=:Td,rec=120; input_path=default_path, func=(x->x), sta=:mean)
+
+Combine the maps of all tilings (`nmap`) found in `joinpath(input_path,"\$(varia)_k\$(level)_stats.csv")` 
+(see `stat_driver`) for record `rec` (month `rec` of the series, counting from the first year), and return 
+the result as a 2D array on the `G` grid. `sta` is the statistic to map : `:mean` or `:median` 
+(also `:bias`, `:err`, `:n`). Files written before `median` was added only have the other columns.
+"""
+function stat_combine(G,level=1,varia=:Td, rec=120; input_path=default_path,func=(x->x),sta=:mean)
 
     ar2=G.array(); ar2.=0.0
     ar2w=G.array(); ar2w.=0.0
@@ -821,7 +833,9 @@ function stat_combine(G,level=1,varia=:Td, rec=120; input_path=default_path,func
     level<10 ? lev="0"*string(level) : lev=string(level)
 
     csv_file=joinpath(input_path,"$(varia)_k$(level)_stats.csv")
-    gdf1=groupby(CSV.read(csv_file,DataFrame),:nmap)
+    df_stat=CSV.read(csv_file,DataFrame)
+    String(sta) in names(df_stat) || error("statistic $(sta) is not in $(csv_file) ; columns are $(names(df_stat))")
+    gdf1=groupby(df_stat,:nmap)
     nsize=length(gdf1)
 
     for nmap in 1:nsize
@@ -831,7 +845,6 @@ function stat_combine(G,level=1,varia=:Td, rec=120; input_path=default_path,func
         m=mod1(rec-12*Int(floor(rec/12)),12)
         sdf1=sdf1[(sdf1.m.==m).&&(sdf1.y.==y),:]
 
-        sta=:mean
         ar3.=NaN
         ar3w.=NaN
 

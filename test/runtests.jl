@@ -517,6 +517,60 @@ end
     end
     #END temperature type tests
 
+    #BEGIN geostats helpers tests (offline, synthetic data)
+    @testset "MITprofAnalysis : csv_of_variables, csv_of_levels, trim_high_cost, stat_df" begin
+        MA=ArgoData.MITprofAnalysis; MS=ArgoData.MITprofStat
+        DF=MA.DataFrame; CSV=MA.CSV
+        function mkfile(f,np,nz;levels_first=false)
+            NCDatasets.NCDataset(f,"c") do ds
+                NCDatasets.defDim(ds,"iPROF",np); NCDatasets.defDim(ds,"iDEPTH",nz)
+                if levels_first
+                    v=NCDatasets.defVar(ds,"prof_T",Float64,("iDEPTH","iPROF"))
+                    v[:,:]=[100.0*p+z for z in 1:nz, p in 1:np]
+                else
+                    v=NCDatasets.defVar(ds,"prof_T",Float64,("iPROF","iDEPTH"))
+                    v[:,:]=[100.0*p+z for p in 1:np, z in 1:nz]
+                end
+            end
+        end
+        d=mktempdir()
+        mkfile(joinpath(d,"a.nc"),3,55)    #fewer profiles than levels
+        mkfile(joinpath(d,"b.nc"),40,20)
+        mkfile(joinpath(d,"c.nc"),5,20,levels_first=true)
+        csv=joinpath(d,"pos.csv"); CSV.write(csv,DF(date=1:48))
+        x=MA.csv_of_variables("prof_T",path=d,csv=csv)
+        @test size(x)==(48,55)
+        @test x[2,7]==207.0 && x[3,55]==355.0
+        @test x[4,1]==101.0 && x[43,20]==4020.0 && ismissing(x[4,21])
+        @test x[44,3]==103.0 && x[48,20]==520.0 && ismissing(x[48,25])
+        @test_throws ErrorException MA.csv_of_variables("prof_T",path=d,csv=csv,nlev=30)
+        CSV.write(csv,DF(date=1:47))
+        @test_throws ErrorException MA.csv_of_variables("prof_T",path=d,csv=csv)
+        CSV.write(csv,DF(date=1:49))
+        @test_throws ErrorException MA.csv_of_variables("prof_T",path=d,csv=csv)
+        CSV.write(csv,DF(date=1:48))
+        CSV.write(joinpath(d,"prof_T.csv"),DF(MA.csv_of_variables("prof_T",path=d,csv=csv),:auto))
+        @suppress MA.csv_of_levels(0,path=d,csv=csv,nlev=4)
+        @test isfile(joinpath(d,"k4.csv")) && !isfile(joinpath(d,"k5.csv"))
+        @test CSV.read(joinpath(d,"k2.csv"),DF).T[1:3]==[102.0,202.0,302.0]
+
+        df=DF(Tw=[1.0,1.0,1.0],Td=[1.0,2.0,3.0],Sw=[1.0,1.0,1.0],Sd=[1.0,1.0,3.0])  #Tw*Td^2 = 1,4,9
+        @test size(MA.trim_high_cost(df,:T),1)==2
+        @test size(MA.trim_high_cost(df,:T,fcmax=1.0),1)==1
+        @test size(MA.trim_high_cost(df,:T,fcmax=10.0),1)==3
+        @test size(MA.trim_high_cost(df,:S,fcmax=0.5),1)==0
+        @test size(MA.trim_high_cost(df,:TS,fcmax=4.0),1)==2
+
+        df=DF(pos=[1,1,1,1,1,2,2],x=[1.0,2.0,3.0,4.0,100.0,5.0,7.0])
+        s=MS.stat_df(df,:pos,:x)
+        @test names(s)==["pos","n","mean","median","bias","err"]
+        @test s.n==[5,2] && s.median==[3.0,6.0] && s.mean[1]==22.0 && isnan(s.err[2])
+        ar=Array{Union{Missing,Float64}}(missing,3)
+        MS.stat_grid!(ar,df,:x,:median)
+        @test ar[1]==3.0 && ar[2]==6.0 && ismissing(ar[3])
+    end
+    #END geostats helpers tests
+
     pth=dirname(output_file)
     fil=basename(output_file)
     nt,np,nz,cost=MITprofAnalysis.cost_functions(pth,"prof_T",fil)

@@ -123,7 +123,6 @@ function csv_of_positions(path,Γ,file="")
         lat[ii].=-89.99
         
         (f,i,j,c)=MeshArrays.knn(Γ.XC,Γ.YC,lon,lat)
-        pos=[[f[ii],i[ii],j[ii]] for ii in 1:length(c)]
 
         dim=(size(mp.T)==(length(mp.depth),length(mp.lon)) ? 1 : 2)
         nbT=sum((!ismissing).(mp.T[:,:]),dims=dim)
@@ -145,9 +144,15 @@ function csv_of_positions(path,Γ,file="")
 end
 
 """
-    csv_of_variables(name::String)
+    csv_of_variables(name::String; path=default_path, csv=..., nlev=55)
 
-Create Array of all values for one variable, obtained by looping through files in `path`. 
+Create Array of all values for one variable, obtained by looping through files in `path`.
+
+- The result has one row per profile (in the order of the `*.nc` files, as in `csv_of_positions`)
+  and `nlev` columns (levels). Files with fewer levels are padded with `missing`.
+- The level dimension of each file is found from the dimension name (`iDEPTH`); the array shape
+  is only used as a fallback.
+- An error is thrown if the number of rows differs from the number of rows in `csv`.
 
 ```
 @everywhere using ArgoData, CSV, DataFrames
@@ -158,29 +163,31 @@ Create Array of all values for one variable, obtained by looping through files i
 end
 ```
 """
-function csv_of_variables(name::String; path=default_path, csv=joinpath(default_path,"profile_positions.csv"))
+function csv_of_variables(name::String; path=default_path, csv=joinpath(default_path,"profile_positions.csv"), nlev=55)
     df=CSV.read(csv,DataFrame)
-    
+
     list=glob("*.nc",path)
     list=list[findall(basename.(list).!=="argostats_mappings.nc")]
     nfiles= length(list)
-    x=Array{Union{Float64,Missing},2}(undef,size(df,1),55)
-    n0=[0]
+    x=Array{Union{Float64,Missing},2}(undef,size(df,1),nlev)
+    n0=0
     for ff in 1:nfiles
-        tmp=Dataset(list[ff],"r") do ds
-            ds[name][:,:]
+        (tmp,dn)=Dataset(list[ff],"r") do ds
+            v=ds[name]
+            (v[:,:],collect(dimnames(v)))
         end # ds is closed
         s=size(tmp)
-#        println(s)
-        tmp1,s1=if s[1]>s[2]
-            tmp,s
-        else
-            tmp1=[permutedims(tmp) fill(missing,s[2],55-s[1])]
-            tmp1,(s[2],55)
-        end
-        x[n0[1]+1:n0[1]+s1[1],:].=tmp1
-        n0[1]+=s[1]
+        #profiles x levels: the level dimension is the one named iDEPTH (shape is a fallback)
+        levels_first=( "iDEPTH" in dn ? dn[1]=="iDEPTH" : s[1]<=s[2] )
+        tmp1=( levels_first ? permutedims(tmp) : tmp )
+        (np,nz)=size(tmp1)
+        nz>nlev ? error("$(basename(list[ff])) has $nz levels, more than nlev=$nlev") : nothing
+        n0+np>size(x,1) ? error("more profiles in $(path) than rows in $(csv)") : nothing
+        x[n0+1:n0+np,:].=missing
+        x[n0+1:n0+np,1:nz].=tmp1
+        n0+=np
     end
+    n0==size(x,1) || error("$n0 profiles in $(path) but $(size(x,1)) rows in $(csv)")
 
     x
 end
@@ -232,16 +239,17 @@ save_object(fil,co)
 prepare_interpolation(Γ,lon,lat) = InterpolationFactors(Γ,lon,lat)
 
 """
-    csv_of_levels()
+    csv_of_levels(k=0; path=default_path, csv=..., nlev=55)
 
-Create Array of all values for one level, obtained by looping through files in `csv/`. 
+Create Array of all values for one level, obtained by looping through files in `csv/`.
+With `k==0` all levels `1:nlev` are written (one file `k1.csv`, ..., per level).
 """
-function csv_of_levels(k=0; path=default_path, csv=joinpath(default_path,"profile_positions.csv"))
+function csv_of_levels(k=0; path=default_path, csv=joinpath(default_path,"profile_positions.csv"), nlev=55)
     df0=CSV.read(csv,DataFrame)
     input_path=path
     output_path=path
 
-    k==0 ? kk=collect(1:55) : kk=[k]
+    k==0 ? kk=collect(1:nlev) : kk=[k]
     list_v=("prof_T","prof_Testim","prof_Tweight","prof_S","prof_Sestim","prof_Sweight")
     list_n=("T","Te","Tw","S","Se","Sw")
     vv=findall([isfile(joinpath(input_path,v*".csv")) for v in list_v])
@@ -503,9 +511,10 @@ else
 end
 
 """
-    trim_high_cost(df)
+    trim_high_cost(df,variable; fcmax=5.0)
 
-Filter out data points that lack T, Te, etc.
+Filter out data points where the cost (weight times squared difference, e.g. `Tw*Td^2`)
+is larger than `fcmax`.
 
 ```
 df=CSV.read("csv/profile_positions.csv",DataFrame)
@@ -514,13 +523,13 @@ df=MITprofAnalysis.trim(df,:T)
 df=MITprofAnalysis.trim_high_cost(df,:T,fcmax=5.0)
 ```
 """
-trim_high_cost(df,variable; fcmax=5.0) = 
+trim_high_cost(df,variable; fcmax=5.0) =
 if variable==:TS
-    df[((df.Tw.*(df.Td.^2).<=5)).&((df.Sw.*(df.Sd.^2).<=5)),:]
+    df[((df.Tw.*(df.Td.^2).<=fcmax)).&((df.Sw.*(df.Sd.^2).<=fcmax)),:]
 elseif variable==:T
-    df[((df.Tw.*(df.Td.^2).<=5)),:]
+    df[((df.Tw.*(df.Td.^2).<=fcmax)),:]
 elseif variable==:S
-    df[((df.Sw.*(df.Sd.^2).<=5)),:]
+    df[((df.Sw.*(df.Sd.^2).<=fcmax)),:]
 else
     error("unknown variable")
 end
@@ -544,12 +553,14 @@ bootstderr(x)= length(x)>=5 ? stderror(bootstrap(mean, x, BasicSampling(100)))[1
 """
     stat_df(df::DataFrame,by::Symbol,va::Symbol)
 
-Compute statistics (mean, median, variance) of variable `va` from DataFrame `df` grouped by `by`.
+Compute statistics of variable `va` from DataFrame `df` grouped by `by`.
+The result has columns `n` (count), `mean`, `median`, and the bootstrap estimates `bias` and `err`
+(`NaN` if `n<5`). Any of `:n, :mean, :median` can be used as `sta` in `stat_grid!` and `stat_monthly!`.
 """
 function stat_df(df::DataFrame,by::Symbol,va::Symbol)
     gdf=groupby(df,by)
     sdf=combine(gdf) do df
-       (n=size(df,1), mean=mean(df[:,va]) ,  
+       (n=size(df,1), mean=mean(df[:,va]), median=median(df[:,va]),
        bias=bootbias(df[:,va]), err=bootstderr(df[:,va]))
     end
 

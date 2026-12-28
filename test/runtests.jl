@@ -63,14 +63,19 @@ end
             "meds/4902749/profiles/R4902749_001.nc,20200101000000,50.1,-140.2,P,846,ME,20200102000000\n"*
             "aoml/13857/profiles/R13857_001.nc,19970729200300,0.267,-16.032,A,845,AO,20181011202855\n"*
             "aoml/13857/profiles/R13857_002.nc,19970809192112,0.072,-17.659,A,845,AO,20181011202855\n"*
-            "aoml/2900/profiles/R2900_001.nc,20000101000000,0.0,0.0,A,845,AO,20000102000000\n")
+            "aoml/2900/profiles/R2900_001.nc,20000101000000,0.0,0.0,A,845,AO,20000102000000\n"*
+            "meds/4902749/profiles/R4902749_002.nc,,50.2,-140.3,P,846,ME,20200103000000\n"*
+            "meds/4902749/profiles/R4902749_003.nc,20200301123000,50.3,-140.4,P,846,ME,20200302000000\n"*
+            "aoml/2900/profiles/R2900_002.nc,99999999999999,0.0,0.0,A,845,AO,20000103000000\n")
         f_sprof=joinpath(dir,"sprof.txt")
         write(f_sprof,hdr*"file,date,latitude,longitude,ocean,profiler_type,institution,parameters,parameter_data_mode,date_update\n"*
-            "meds/4902749/profiles/SD4902749_001.nc,20200101000000,50.1,-140.2,P,846,ME,PRES TEMP PSAL DOXY,DDDD,20200102000000\n")
+            "meds/4902749/profiles/SD4902749_001.nc,20200101000000,50.1,-140.2,P,846,ME,PRES TEMP PSAL DOXY,DDDD,20200102000000\n"*
+            "meds/4902749/profiles/SD4902749_002.nc,20200301123000,50.3,-140.4,P,846,ME,PRES TEMP PSAL CHLA,DDDD,20200302000000\n")
         f_bprof=joinpath(dir,"bprof.txt")
         write(f_bprof,hdr*"file,date,latitude,longitude,ocean,profiler_type,institution,parameters,parameter_data_mode,date_update\n"*
             "bodc/1901234/profiles/BR1901234_001.nc,20100101000000,40.0,-30.0,A,846,BO,PRES NITRATE,RR,20100102000000\n"*
-            "meds/4902749/profiles/BD4902749_001.nc,20200101000000,50.1,-140.2,P,846,ME,PRES DOXY,DDD,20200102000000\n")
+            "meds/4902749/profiles/BD4902749_001.nc,20200101000000,50.1,-140.2,P,846,ME,PRES DOXY,DDD,20200102000000\n"*
+            "meds/4902749/profiles/BD4902749_002.nc,20200301123000,50.3,-140.4,P,846,ME,PRES NITRATE,DDD,20200302000000\n")
 
         # comments and header are not data; folder and wmo come from the path
         @test GDAC.index_floats(f_prof)==Set([("meds","4902749"),("aoml","13857"),("aoml","2900")])
@@ -96,6 +101,29 @@ end
         df2=GDAC.CSV.read(f_csv,GDAC.DataFrame;types=Dict(:wmo=>String))
         @test df2.folder==df.folder && df2.wmo==df.wmo
         @test df2.prof==df.prof && df2.sprof==df.sprof && df2.bprof==df.bprof
+
+        # details=false keeps exactly the five columns
+        @test names(df)==["folder","wmo","prof","sprof","bprof"]
+
+        # details=true : counts, date range (core index), parameter lists
+        f_csv2=joinpath(dir,"inventory_details.csv")
+        dd=GDAC.float_inventory(f_prof,f_sprof,f_bprof;csv_file=f_csv2,details=true)
+        @test names(dd)==["folder","wmo","prof","sprof","bprof","nprof","nsprof","nbprof",
+                          "date_min","date_max","sprof_params","bprof_params"]
+        @test dd[:,1:5]==df
+        @test dd.nprof==[2,2,0,3] && dd.nsprof==[0,0,0,2] && dd.nbprof==[0,0,1,2]
+        # empty and implausible dates count in nprof but are ignored in the range
+        @test dd.date_min[1]==Dates.DateTime(2000,1,1) && dd.date_max[1]==Dates.DateTime(2000,1,1)
+        @test dd.date_min[2]==Dates.DateTime(1997,7,29,20,3,0) && dd.date_max[2]==Dates.DateTime(1997,8,9,19,21,12)
+        @test ismissing(dd.date_min[3]) && ismissing(dd.date_max[3])
+        @test dd.date_min[4]==Dates.DateTime(2020,1,1) && dd.date_max[4]==Dates.DateTime(2020,3,1,12,30,0)
+        @test dd.sprof_params==["","","","CHLA DOXY PRES PSAL TEMP"]
+        @test dd.bprof_params==["","","NITRATE PRES","DOXY NITRATE PRES"]
+        @test eltype(dd.sprof_params)==String
+        dd2=GDAC.CSV.read(f_csv2,GDAC.DataFrame;types=Dict(:wmo=>String,:sprof_params=>String,:bprof_params=>String))
+        @test dd2.nprof==dd.nprof && dd2.wmo==dd.wmo
+        @test ismissing(dd2.date_min[3]) && string(dd2.date_min[4])=="2020-01-01T00:00:00"
+        @test_throws ErrorException GDAC.index_summary(f_prof,parameters=true)  # no `parameters` column in the core index
 
         # no file written unless asked
         n=length(readdir(dir)); GDAC.float_inventory(f_prof,f_sprof,f_bprof)

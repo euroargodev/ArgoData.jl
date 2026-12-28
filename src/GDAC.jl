@@ -1,7 +1,7 @@
 
 module GDAC
 
-using NCDatasets, CSV, DataFrames, FTPClient, Downloads, Printf
+using NCDatasets, CSV, DataFrames, FTPClient, Downloads, Printf, Dates
 
 """
     grey_list(fil::String)
@@ -154,27 +154,86 @@ the DAC folder and the WMO number are the first two path components.
 An error is thrown if the file has no `file` column or if a path is malformed.
 """
 function index_floats(index_file::String)
-    isfile(index_file) || error("GDAC index file not found : $(index_file)")
     floats=Set{Tuple{String,String}}()
-    rows=try
-        CSV.Rows(index_file; comment="#", select=["file"], types=Dict("file"=>String), validate=false)
-    catch e
-        error("could not read a `file` column from GDAC index file $(index_file) : $(sprint(showerror,e))")
-    end
-    for (i,row) in enumerate(rows)
-        path=row.file
-        ismissing(path) && error("missing `file` entry in data row $(i) of $(index_file)")
-        parts=split(path,'/')
-        if length(parts)<3||isempty(parts[1])||isempty(parts[2])||!all(isdigit,parts[2])
-            error("malformed `file` entry in data row $(i) of $(index_file) : \"$(path)\"")
-        end
-        push!(floats,(String(parts[1]),String(parts[2])))
+    for (i,row) in enumerate(index_rows(index_file,String[]))
+        push!(floats,float_key(row.file,i,index_file))
     end
     return floats
 end
 
+#open an index file as streaming rows, reading only the `file` column and the columns in `extra`
+function index_rows(index_file::String,extra::Vector{String})
+    isfile(index_file) || error("GDAC index file not found : $(index_file)")
+    cols=["file";extra]
+    try
+        CSV.Rows(index_file; comment="#", select=cols, types=Dict(c=>String for c in cols), validate=false)
+    catch e
+        error("could not read column(s) $(join(cols,", ")) from GDAC index file $(index_file) : $(sprint(showerror,e))")
+    end
+end
+
+#`(folder,wmo)` from a `file` entry such as `meds/4902749/profiles/R4902749_001.nc`
+function float_key(path,i::Int,index_file::String)
+    ismissing(path) && error("missing `file` entry in data row $(i) of $(index_file)")
+    parts=split(path,'/')
+    if length(parts)<3||isempty(parts[1])||isempty(parts[2])||!all(isdigit,parts[2])
+        error("malformed `file` entry in data row $(i) of $(index_file) : \"$(path)\"")
+    end
+    return (String(parts[1]),String(parts[2]))
+end
+
+#true for a `YYYYMMDDHHMMSS` string that is a plausible date (index dates can be empty or fill values)
+function valid_date14(s)
+    ismissing(s)||length(s)!=14||!all(isdigit,s) ? false :
+        (1<=parse(Int,s[5:6])<=12 && 1<=parse(Int,s[7:8])<=31 && parse(Int,s[9:10])<24 &&
+         parse(Int,s[11:12])<60 && parse(Int,s[13:14])<60)
+end
+
+mutable struct FloatSummary
+    n::Int
+    date_min::String
+    date_max::String
+    parameters::Set{String}
+end
+FloatSummary()=FloatSummary(0,"","",Set{String}())
+
 """
-    float_inventory(prof_index,sprof_index,bprof_index; csv_file=nothing)
+    index_summary(index_file::String; dates=false, parameters=false)
+
+Read a GDAC profile index file (plain text or `.gz`) and return a `Dict` that maps each
+`(folder,wmo)` to a `FloatSummary` (one pass, streaming; memory scales with the number of floats).
+
+- `n` : number of profile records (rows) of that float
+- `date_min`, `date_max` : earliest and latest `date` (`YYYYMMDDHHMMSS` strings), if `dates=true`
+- `parameters` : union of the names in the `parameters` column, if `parameters=true`
+  (only the synthetic and B-profile indexes have this column)
+
+Empty or implausible dates are ignored (they still count in `n`).
+"""
+function index_summary(index_file::String; dates::Bool=false, parameters::Bool=false)
+    extra=String[]
+    dates ? push!(extra,"date") : nothing
+    parameters ? push!(extra,"parameters") : nothing
+    out=Dict{Tuple{String,String},FloatSummary}()
+    for (i,row) in enumerate(index_rows(index_file,extra))
+        s=get!(FloatSummary,out,float_key(row.file,i,index_file))
+        s.n+=1
+        if dates
+            d=row.date
+            if valid_date14(d)
+                (isempty(s.date_min)||d<s.date_min) ? s.date_min=String(d) : nothing
+                (isempty(s.date_max)||d>s.date_max) ? s.date_max=String(d) : nothing
+            end
+        end
+        if parameters&&!ismissing(row.parameters)
+            union!(s.parameters,String.(split(row.parameters)))
+        end
+    end
+    return out
+end
+
+"""
+    float_inventory(prof_index,sprof_index,bprof_index; csv_file=nothing, details=false)
 
 Derive which data types are available for each float from three local GDAC index files
 (see [`index_floats`](@ref)): the core profile index (`prof`), the synthetic profile
@@ -187,35 +246,68 @@ sorted by `folder` and then numerically by `wmo`, and with columns:
 - `wmo` : WMO float number (`String`), e.g. `"4902749"`
 - `prof`, `sprof`, `bprof` : `Bool`, `true` if the float has a record in the corresponding index
 
+With `details=true` these columns are added (see [`index_summary`](@ref)):
+
+- `nprof`, `nsprof`, `nbprof` : `Int`, number of profile records in each index (`0` if none)
+- `date_min`, `date_max` : earliest and latest profile date in the core index (`DateTime`, `missing` if none)
+- `sprof_params`, `bprof_params` : `String`, sorted union of parameter names in the synthetic and
+  B-profile indexes, separated by spaces (e.g. `"DOXY PRES PSAL TEMP"`; empty if none)
+
 The flags only say that the float appears in an index; the aggregate NetCDF files themselves
 are not checked. If `csv_file` is provided then the table is also written to that path.
 Note that `wmo` should be read back as a string, e.g.
 `CSV.read(csv_file,DataFrame;types=Dict(:wmo=>String))`.
 """
 function float_inventory(prof_index::String,sprof_index::String,bprof_index::String;
-        csv_file::Union{String,Nothing}=nothing)
-    prof=index_floats(prof_index)
-    sprof=index_floats(sprof_index)
-    bprof=index_floats(bprof_index)
+        csv_file::Union{String,Nothing}=nothing, details::Bool=false)
+    if details
+        prof=index_summary(prof_index,dates=true)
+        sprof=index_summary(sprof_index,parameters=true)
+        bprof=index_summary(bprof_index,parameters=true)
+        floats=sort!(collect(union(keys(prof),keys(sprof),keys(bprof))),by=x->(x[1],parse(Int,x[2])))
+    else
+        prof=index_floats(prof_index)
+        sprof=index_floats(sprof_index)
+        bprof=index_floats(bprof_index)
+        floats=sort!(collect(union(prof,sprof,bprof)),by=x->(x[1],parse(Int,x[2])))
+    end
 
-    floats=sort!(collect(union(prof,sprof,bprof)),by=x->(x[1],parse(Int,x[2])))
+    has(d::Set,x)=x in d
+    has(d::Dict,x)=haskey(d,x)
     df=DataFrame(
         "folder" => String[x[1] for x in floats],
         "wmo" => String[x[2] for x in floats],
-        "prof" => Bool[x in prof for x in floats],
-        "sprof" => Bool[x in sprof for x in floats],
-        "bprof" => Bool[x in bprof for x in floats])
+        "prof" => Bool[has(prof,x) for x in floats],
+        "sprof" => Bool[has(sprof,x) for x in floats],
+        "bprof" => Bool[has(bprof,x) for x in floats])
+
+    if details
+        nrec(d,x)=haskey(d,x) ? d[x].n : 0
+        params(d,x)=haskey(d,x) ? join(sort!(collect(d[x].parameters))," ") : ""
+        todate(d,x)=(haskey(d,x)&&!isempty(d[x].date_min)) ? (d[x].date_min,d[x].date_max) : (missing,missing)
+        fmt=Dates.dateformat"yyyymmddHHMMSS"
+        dt(s)=ismissing(s) ? missing : Dates.DateTime(s,fmt)
+        dates=[todate(prof,x) for x in floats]
+        df.nprof=Int[nrec(prof,x) for x in floats]
+        df.nsprof=Int[nrec(sprof,x) for x in floats]
+        df.nbprof=Int[nrec(bprof,x) for x in floats]
+        df.date_min=Union{Missing,Dates.DateTime}[dt(d[1]) for d in dates]
+        df.date_max=Union{Missing,Dates.DateTime}[dt(d[2]) for d in dates]
+        df.sprof_params=String[params(sprof,x) for x in floats]
+        df.bprof_params=String[params(bprof,x) for x in floats]
+    end
 
     isnothing(csv_file) || CSV.write(csv_file,df)
     return df
 end
 
 """
-    float_inventory(; root="https://data-argo.ifremer.fr/", csv_file=nothing)
+    float_inventory(; root="https://data-argo.ifremer.fr/", csv_file=nothing, details=false)
 
 Download the three GDAC profile index files from `root` (compressed versions of
 `ar_index_global_prof.txt`, `argo_synthetic-profile_index.txt`, `argo_bio-profile_index.txt`)
-into a temporary folder, and then call `float_inventory` on them. The downloaded files are
+into a temporary folder, and then call `float_inventory` on them (`csv_file` and `details`
+are passed on). The downloaded files are
 deleted afterwards. The index files are large (the first one is typically 100 MB or more).
 
 ```
@@ -224,7 +316,7 @@ inventory=GDAC.float_inventory(csv_file=joinpath(tempdir(),"Argo_float_inventory
 ```
 """
 function float_inventory(;root::String="https://data-argo.ifremer.fr/",
-        csv_file::Union{String,Nothing}=nothing)
+        csv_file::Union{String,Nothing}=nothing, details::Bool=false)
     names=("ar_index_global_prof.txt.gz","argo_synthetic-profile_index.txt.gz","argo_bio-profile_index.txt.gz")
     root=endswith(root,"/") ? root : root*"/"
     mktempdir() do dir
@@ -237,7 +329,7 @@ function float_inventory(;root::String="https://data-argo.ifremer.fr/",
             end
             fil
         end
-        float_inventory(files...;csv_file=csv_file)
+        float_inventory(files...;csv_file=csv_file,details=details)
     end
 end
 

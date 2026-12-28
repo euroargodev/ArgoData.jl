@@ -20,7 +20,7 @@ ds=Dataset(input_file)
 keys(ds)
 ```
 
-A list of all `folder,wmo` pairs can be obtained using `files_list=GDAC.files_list()`. And a method to download files in bulk & parallel is presented in [examples/Argo\_distributed\_download.jl](https://github.com/euroargodev/ArgoData.jl/blob/master/examples/Argo_distributed_download.jl).
+A list of all `folder,wmo` pairs can be obtained using `files_list=GDAC.files_list()`. A float inventory, which also says whether each float appears in the core (`prof`), synthetic (`sprof`) and B-profile (`bprof`) GDAC index files, is provided by `GDAC.float_inventory()`; the table generated when building these docs is [Argo\_float\_inventory.csv](../Argo_float_inventory.csv). And a method to download files in bulk & parallel is presented in [examples/Argo\_distributed\_download.jl](https://github.com/euroargodev/ArgoData.jl/blob/master/examples/Argo_distributed_download.jl).
 
 ## Argo on Standard Depth Levels
 

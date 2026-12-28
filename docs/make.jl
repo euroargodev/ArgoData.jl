@@ -43,6 +43,12 @@ files_list=GDAC.files_list()
 GDAC.CSV.write("Argo_float_files.csv",files_list)
 mv("Argo_float_files.csv",joinpath(@__DIR__,"build", "Argo_float_files.csv"))
 
+#create csv inventory of floats (folder, wmo, and whether in the prof, sprof, bprof GDAC indexes)
+run_float_inventory=true
+if run_float_inventory
+    GDAC.float_inventory(csv_file=joinpath(@__DIR__,"build", "Argo_float_inventory.csv"))
+end
+
 #run notebooks
 lst=("ArgoToMITprof.jl","ArgoParquet.jl")
 run_argopy ? lst=(lst...,"Argo_argopy.jl") : nothing

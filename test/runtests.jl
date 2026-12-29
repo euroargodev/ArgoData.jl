@@ -54,6 +54,101 @@ end
 
     @test isa(mp,MITprofStandard)
 
+    #BEGIN float inventory tests
+    @testset "GDAC.float_inventory (offline index fixtures)" begin
+        dir=mktempdir()
+        hdr="# Title : test index\n# Date of update : 20261228120000\n"
+        f_prof=joinpath(dir,"prof.txt")
+        write(f_prof,hdr*"file,date,latitude,longitude,ocean,profiler_type,institution,date_update\n"*
+            "meds/4902749/profiles/R4902749_001.nc,20200101000000,50.1,-140.2,P,846,ME,20200102000000\n"*
+            "aoml/13857/profiles/R13857_001.nc,19970729200300,0.267,-16.032,A,845,AO,20181011202855\n"*
+            "aoml/13857/profiles/R13857_002.nc,19970809192112,0.072,-17.659,A,845,AO,20181011202855\n"*
+            "aoml/2900/profiles/R2900_001.nc,20000101000000,0.0,0.0,A,845,AO,20000102000000\n"*
+            "meds/4902749/profiles/R4902749_002.nc,,50.2,-140.3,P,846,ME,20200103000000\n"*
+            "meds/4902749/profiles/R4902749_003.nc,20200301123000,50.3,-140.4,P,846,ME,20200302000000\n"*
+            "aoml/2900/profiles/R2900_002.nc,99999999999999,0.0,0.0,A,845,AO,20000103000000\n")
+        f_sprof=joinpath(dir,"sprof.txt")
+        write(f_sprof,hdr*"file,date,latitude,longitude,ocean,profiler_type,institution,parameters,parameter_data_mode,date_update\n"*
+            "meds/4902749/profiles/SD4902749_001.nc,20200101000000,50.1,-140.2,P,846,ME,PRES TEMP PSAL DOXY,DDDD,20200102000000\n"*
+            "meds/4902749/profiles/SD4902749_002.nc,20200301123000,50.3,-140.4,P,846,ME,PRES TEMP PSAL CHLA,DDDD,20200302000000\n")
+        f_bprof=joinpath(dir,"bprof.txt")
+        write(f_bprof,hdr*"file,date,latitude,longitude,ocean,profiler_type,institution,parameters,parameter_data_mode,date_update\n"*
+            "bodc/1901234/profiles/BR1901234_001.nc,20100101000000,40.0,-30.0,A,846,BO,PRES NITRATE,RR,20100102000000\n"*
+            "meds/4902749/profiles/BD4902749_001.nc,20200101000000,50.1,-140.2,P,846,ME,PRES DOXY,DDD,20200102000000\n"*
+            "meds/4902749/profiles/BD4902749_002.nc,20200301123000,50.3,-140.4,P,846,ME,PRES NITRATE,DDD,20200302000000\n")
+
+        # comments and header are not data; folder and wmo come from the path
+        @test GDAC.index_floats(f_prof)==Set([("meds","4902749"),("aoml","13857"),("aoml","2900")])
+        @test GDAC.index_floats(f_bprof)==Set([("bodc","1901234"),("meds","4902749")])
+
+        f_csv=joinpath(dir,"inventory.csv")
+        df=GDAC.float_inventory(f_prof,f_sprof,f_bprof;csv_file=f_csv)
+        @test names(df)==["folder","wmo","prof","sprof","bprof"]
+        @test eltype(df.folder)==String && eltype(df.wmo)==String
+        @test eltype(df.prof)==Bool && eltype(df.sprof)==Bool && eltype(df.bprof)==Bool
+
+        # union of the three indexes, sorted by folder then numerically by wmo
+        @test df.folder==["aoml","aoml","bodc","meds"]
+        @test df.wmo==["2900","13857","1901234","4902749"]
+        @test df.prof==[true,true,false,true]
+        @test df.sprof==[false,false,false,true]
+        @test df.bprof==[false,false,true,true]
+
+        # deterministic : same table when called again
+        @test GDAC.float_inventory(f_prof,f_sprof,f_bprof)==df
+
+        # csv round trip (wmo must be read as String)
+        df2=GDAC.CSV.read(f_csv,GDAC.DataFrame;types=Dict(:wmo=>String))
+        @test df2.folder==df.folder && df2.wmo==df.wmo
+        @test df2.prof==df.prof && df2.sprof==df.sprof && df2.bprof==df.bprof
+
+        # details=false keeps exactly the five columns
+        @test names(df)==["folder","wmo","prof","sprof","bprof"]
+
+        # details=true : counts, date range (core index), parameter lists
+        f_csv2=joinpath(dir,"inventory_details.csv")
+        dd=GDAC.float_inventory(f_prof,f_sprof,f_bprof;csv_file=f_csv2,details=true)
+        @test names(dd)==["folder","wmo","prof","sprof","bprof","nprof","nsprof","nbprof",
+                          "date_min","date_max","sprof_params","bprof_params"]
+        @test dd[:,1:5]==df
+        @test dd.nprof==[2,2,0,3] && dd.nsprof==[0,0,0,2] && dd.nbprof==[0,0,1,2]
+        # empty and implausible dates count in nprof but are ignored in the range
+        @test dd.date_min[1]==Dates.DateTime(2000,1,1) && dd.date_max[1]==Dates.DateTime(2000,1,1)
+        @test dd.date_min[2]==Dates.DateTime(1997,7,29,20,3,0) && dd.date_max[2]==Dates.DateTime(1997,8,9,19,21,12)
+        @test ismissing(dd.date_min[3]) && ismissing(dd.date_max[3])
+        @test dd.date_min[4]==Dates.DateTime(2020,1,1) && dd.date_max[4]==Dates.DateTime(2020,3,1,12,30,0)
+        @test dd.sprof_params==["","","","CHLA DOXY PRES PSAL TEMP"]
+        @test dd.bprof_params==["","","NITRATE PRES","DOXY NITRATE PRES"]
+        @test eltype(dd.sprof_params)==String
+        dd2=GDAC.CSV.read(f_csv2,GDAC.DataFrame;types=Dict(:wmo=>String,:sprof_params=>String,:bprof_params=>String))
+        @test dd2.nprof==dd.nprof && dd2.wmo==dd.wmo
+        @test ismissing(dd2.date_min[3]) && string(dd2.date_min[4])=="2020-01-01T00:00:00"
+        @test_throws ErrorException GDAC.index_summary(f_prof,parameters=true)  # no `parameters` column in the core index
+
+        # no file written unless asked
+        n=length(readdir(dir)); GDAC.float_inventory(f_prof,f_sprof,f_bprof)
+        @test length(readdir(dir))==n
+
+        # compressed index
+        if !isnothing(Sys.which("gzip"))
+            f_gz=joinpath(dir,"bprof_copy.txt")
+            cp(f_bprof,f_gz); run(`gzip $(f_gz)`)
+            @test GDAC.index_floats(f_gz*".gz")==GDAC.index_floats(f_bprof)
+        end
+
+        # errors
+        @test_throws ErrorException GDAC.index_floats(joinpath(dir,"missing.txt"))
+        f_bad=joinpath(dir,"bad.txt")
+        write(f_bad,hdr*"file,date\nmeds/profiles\n")
+        @test_throws ErrorException GDAC.index_floats(f_bad)
+        write(f_bad,hdr*"file,date\nmeds/abc/profiles/x.nc,1\n")
+        @test_throws ErrorException GDAC.index_floats(f_bad)
+        write(f_bad,hdr*"foo,bar\n1,2\n")
+        @test_throws ErrorException GDAC.index_floats(f_bad)
+        @test_throws ErrorException GDAC.float_inventory(;root="file://"*joinpath(dir,"nowhere"))
+    end
+    #END float inventory tests
+
     #BEGIN prof_date tests
     @testset "prof_date (days since 2000-01-01, CF units)" begin
         DT=Dates.DateTime
@@ -422,6 +517,110 @@ end
     end
     #END temperature type tests
 
+    #BEGIN geostats helpers tests (offline, synthetic data)
+    @testset "MITprofAnalysis : csv_of_variables, csv_of_levels, trim_high_cost, stat_df" begin
+        MA=ArgoData.MITprofAnalysis; MS=ArgoData.MITprofStat
+        DF=MA.DataFrame; CSV=MA.CSV
+        function mkfile(f,np,nz;levels_first=false)
+            NCDatasets.NCDataset(f,"c") do ds
+                NCDatasets.defDim(ds,"iPROF",np); NCDatasets.defDim(ds,"iDEPTH",nz)
+                if levels_first
+                    v=NCDatasets.defVar(ds,"prof_T",Float64,("iDEPTH","iPROF"))
+                    v[:,:]=[100.0*p+z for z in 1:nz, p in 1:np]
+                else
+                    v=NCDatasets.defVar(ds,"prof_T",Float64,("iPROF","iDEPTH"))
+                    v[:,:]=[100.0*p+z for p in 1:np, z in 1:nz]
+                end
+            end
+        end
+        d=mktempdir()
+        mkfile(joinpath(d,"a.nc"),3,55)    #fewer profiles than levels
+        mkfile(joinpath(d,"b.nc"),40,20)
+        mkfile(joinpath(d,"c.nc"),5,20,levels_first=true)
+        csv=joinpath(d,"pos.csv"); CSV.write(csv,DF(date=1:48))
+        x=MA.csv_of_variables("prof_T",path=d,csv=csv)
+        @test size(x)==(48,55)
+        @test x[2,7]==207.0 && x[3,55]==355.0
+        @test x[4,1]==101.0 && x[43,20]==4020.0 && ismissing(x[4,21])
+        @test x[44,3]==103.0 && x[48,20]==520.0 && ismissing(x[48,25])
+        @test_throws ErrorException MA.csv_of_variables("prof_T",path=d,csv=csv,nlev=30)
+        CSV.write(csv,DF(date=1:47))
+        @test_throws ErrorException MA.csv_of_variables("prof_T",path=d,csv=csv)
+        CSV.write(csv,DF(date=1:49))
+        @test_throws ErrorException MA.csv_of_variables("prof_T",path=d,csv=csv)
+        CSV.write(csv,DF(date=1:48))
+        CSV.write(joinpath(d,"prof_T.csv"),DF(MA.csv_of_variables("prof_T",path=d,csv=csv),:auto))
+        @suppress MA.csv_of_levels(0,path=d,csv=csv,nlev=4)
+        @test isfile(joinpath(d,"k4.csv")) && !isfile(joinpath(d,"k5.csv"))
+        @test CSV.read(joinpath(d,"k2.csv"),DF).T[1:3]==[102.0,202.0,302.0]
+
+        df=DF(Tw=[1.0,1.0,1.0],Td=[1.0,2.0,3.0],Sw=[1.0,1.0,1.0],Sd=[1.0,1.0,3.0])  #Tw*Td^2 = 1,4,9
+        @test size(MA.trim_high_cost(df,:T),1)==2
+        @test size(MA.trim_high_cost(df,:T,fcmax=1.0),1)==1
+        @test size(MA.trim_high_cost(df,:T,fcmax=10.0),1)==3
+        @test size(MA.trim_high_cost(df,:S,fcmax=0.5),1)==0
+        @test size(MA.trim_high_cost(df,:TS,fcmax=4.0),1)==2
+
+        df=DF(pos=[1,1,1,1,1,2,2],x=[1.0,2.0,3.0,4.0,100.0,5.0,7.0])
+        s=MS.stat_df(df,:pos,:x)
+        @test names(s)==["pos","n","mean","median","bias","err"]
+        #a window without profiles gives an empty DataFrame, not an error
+        s0=MS.stat_df(MA.DataFrame(pos=Int[],x=Float64[]),:pos,:x)
+        @test size(s0,1)==0 && names(s0)==names(s)
+        @test s.n==[5,2] && s.median==[3.0,6.0] && s.mean[1]==22.0 && isnan(s.err[2])
+        ar=Array{Union{Missing,Float64}}(missing,3)
+        MS.stat_grid!(ar,df,:x,:median)
+        @test ar[1]==3.0 && ar[2]==6.0 && ismissing(ar[3])
+    end
+
+    @testset "MITprofAnalysis : csv_of_positions (profiles = levels, missing date)" begin
+        MA=ArgoData.MITprofAnalysis
+        Γ=MeshArrays.GridLoad(ID=:LLC90,option=:light)
+        function mkprof(f,np,nz;nodate=Int[])
+            NCDatasets.NCDataset(f,"c") do ds
+                NCDatasets.defDim(ds,"iPROF",np); NCDatasets.defDim(ds,"iDEPTH",nz)
+                for (n,x) in (("prof_lon",range(-60,-40,np)),("prof_lat",range(10,30,np)))
+                    NCDatasets.defVar(ds,n,Float64,("iPROF",))[:]=collect(x)
+                end
+                v=NCDatasets.defVar(ds,"prof_date",Float64,("iPROF",),attrib=["units"=>ArgoData.DATE_UNITS,
+                    "calendar"=>ArgoData.DATE_CALENDAR,"_FillValue"=>-9999.0])
+                v[:]=[i in nodate ? missing : 7000.0+i for i in 1:np]
+                NCDatasets.defVar(ds,"prof_depth",Float64,("iDEPTH",))[:]=collect(1.0:nz)
+                NCDatasets.defVar(ds,"prof_ID",Int64,("iPROF",))[:]=fill(1234,np)
+                for n in ("prof_T","prof_Testim","prof_Tweight","prof_S","prof_Sestim","prof_Sweight")
+                    NCDatasets.defVar(ds,n,Float64,("iPROF","iDEPTH"),attrib=["_FillValue"=>-9999.0])[:,:]=
+                        [(n in ("prof_T","prof_S") && z>i ? missing : 1.0) for i in 1:np, z in 1:nz]  #profile i has i levels
+                end
+            end
+        end
+        d=mktempdir()
+        mkprof(joinpath(d,"sq.nc"),55,55,nodate=[3])   #as many profiles as levels
+        df=MA.csv_of_positions(d,Γ)
+        @test size(df,1)==55
+        @test df.nbT==collect(1:55) && df.nbS==collect(1:55)
+        @test ismissing(df.date[3]) && count(ismissing,df.date)==1 && !ismissing(df.date[4])
+        #rows still match csv_of_variables
+        csv=joinpath(d,"pos.csv"); MA.CSV.write(csv,df)
+        x=MA.csv_of_variables("prof_T",path=d,csv=csv)
+        @test [count(!ismissing,x[i,:]) for i in 1:55]==df.nbT
+        #missing dates survive the csv round trip, subset and trim leave them out
+        df1=MA.CSV.read(csv,MA.DataFrame)
+        @test ismissing(df1.date[3])
+        d0=Dates.DateTime(2000,1,1); d1=Dates.DateTime(2100,1,1)
+        @test size(MA.subset(df1,dates=(d0,d1)),1)==54
+        @test size(MA.subset(df1),1)==55
+        df1.T=fill(1.0,55); df1.Te=fill(1.0,55); df1.Tw=fill(1.0,55)
+        @test size(MA.trim(df1,:T),1)==54
+        #temporal factors : missing for the profile without a date, same as the all-valid case elsewhere
+        MA.add_climatology_factors!(df1)
+        @test ismissing(df1.fac0[3]) && ismissing(df1.rec0[3]) && !any(ismissing,df1.fac0[[1,2,4]])
+        @test all(df1.fac0[[1,2,4]].+df1.fac1[[1,2,4]].≈1.0)
+        ok=MA.DataFrame(date=df1.date[[1,2,4]])
+        MA.add_climatology_factors!(ok)
+        @test ok.fac0==df1.fac0[[1,2,4]] && ok.rec1==df1.rec1[[1,2,4]] && eltype(ok.rec0)==Int
+    end
+    #END geostats helpers tests
+
     pth=dirname(output_file)
     fil=basename(output_file)
     nt,np,nz,cost=MITprofAnalysis.cost_functions(pth,"prof_T",fil)
@@ -495,6 +694,18 @@ end
     G=GriddedFields.load()
     x=MITprofStat.stat_combine(G,10,:Td, 12,input_path=MITprof.default_path)
     @test !isempty(x)
+    xd=MITprofStat.stat_combine(G,10,:Td, 12,input_path=MITprof.default_path,sta=:median)
+    @test size(xd)==size(x) && !isequal(xd,x)
+    @test_throws ErrorException MITprofStat.stat_combine(G,10,:Td, 12,input_path=MITprof.default_path,sta=:nope)
+
+    #salinity : stat_driver reads the salinity columns for varia=:Sd
+    for nmap in 1:size(list,1)
+      MITprofStat.stat_driver(; varia=:Sd, level=10,
+      nmap=nmap, sta=:mean, output_path=MITprof.default_path, output_to_file=true)
+    end
+    xs=MITprofStat.stat_combine(G,10,:Sd, 12,input_path=MITprof.default_path)
+    @test size(xs)==size(x) && !isempty(xs)
+    @test_throws ErrorException MITprofStat.stat_driver(; varia=:T, level=10, nmap=1, sta=:mean, output_path=MITprof.default_path)
 
     ##
     

@@ -73,7 +73,8 @@ end
 
 Create table (`DataFrame`) of the positions and dates obtained by looping through files in `path`. 
 Additional information such as float `ID`, position on the ECCO grid `pos`, number of 
-valid data points for T and S (`nbT` ,`nbS`).
+valid data points for T and S (`nbT` ,`nbS`). Profiles with a missing date are kept, with `date` 
+equal to `missing`, so that rows still match those of `csv_of_variables`; `subset` and `trim` leave them out.
 
 ```
 using ArgoData
@@ -107,14 +108,17 @@ function csv_of_positions(path,Γ,file="")
 
 #        da=Dates.julian2datetime.(Dates.datetime2julian(DateTime(0,1,1)) .+mp.date[:])
 #        da=Dates.julian2datetime.(ds["prof_date"].+Dates.datetime2julian(DateTime("000-01-01", "yyyy-mm-dd")))
-        da=if isa(mp.date[1],DateTime) 
-            DateTime.(mp.date[:])
+        #profiles with a missing date are kept (date is `missing`) so that rows match `csv_of_variables`
+        da0=mp.date[:]
+        da=if all(x->ismissing(x)||isa(x,DateTime),da0)
+            Union{Missing,DateTime}[x for x in da0]
         else
-            toDateTime(mp.date)
+            Union{Missing,DateTime}[x for x in toDateTime(da0)]   #older files : datenum
         end
 
-        y[ff,1]=year(minimum(da))
-        y[ff,2]=year(maximum(da))
+        dv=collect(skipmissing(da))
+        y[ff,1]=(isempty(dv) ? 0 : year(minimum(dv)))
+        y[ff,2]=(isempty(dv) ? 0 : year(maximum(dv)))
 
         #fix to avoid issue in prepare_interpolation
         (lon,lat)=(mp.lon[:],mp.lat[:])
@@ -123,9 +127,12 @@ function csv_of_positions(path,Γ,file="")
         lat[ii].=-89.99
         
         (f,i,j,c)=MeshArrays.knn(Γ.XC,Γ.YC,lon,lat)
-        pos=[[f[ii],i[ii],j[ii]] for ii in 1:length(c)]
 
-        dim=(size(mp.T)==(length(mp.depth),length(mp.lon)) ? 1 : 2)
+        #sum over levels : the level dimension is found by name (`iDEPTH`) ; the array shape
+        #is only a fallback, since it is ambiguous when #profiles == #levels
+        dn=collect(dimnames(mp.T))
+        dim=( "iDEPTH" in dn ? findfirst(==("iDEPTH"),dn) :
+              (size(mp.T)==(length(mp.depth),length(mp.lon)) ? 1 : 2) )
         nbT=sum((!ismissing).(mp.T[:,:]),dims=dim)
         nbS=sum((!ismissing).(mp.S[:,:]),dims=dim)
 
@@ -145,9 +152,15 @@ function csv_of_positions(path,Γ,file="")
 end
 
 """
-    csv_of_variables(name::String)
+    csv_of_variables(name::String; path=default_path, csv=..., nlev=55)
 
-Create Array of all values for one variable, obtained by looping through files in `path`. 
+Create Array of all values for one variable, obtained by looping through files in `path`.
+
+- The result has one row per profile (in the order of the `*.nc` files, as in `csv_of_positions`)
+  and `nlev` columns (levels). Files with fewer levels are padded with `missing`.
+- The level dimension of each file is found from the dimension name (`iDEPTH`); the array shape
+  is only used as a fallback.
+- An error is thrown if the number of rows differs from the number of rows in `csv`.
 
 ```
 @everywhere using ArgoData, CSV, DataFrames
@@ -158,29 +171,31 @@ Create Array of all values for one variable, obtained by looping through files i
 end
 ```
 """
-function csv_of_variables(name::String; path=default_path, csv=joinpath(default_path,"profile_positions.csv"))
+function csv_of_variables(name::String; path=default_path, csv=joinpath(default_path,"profile_positions.csv"), nlev=55)
     df=CSV.read(csv,DataFrame)
-    
+
     list=glob("*.nc",path)
     list=list[findall(basename.(list).!=="argostats_mappings.nc")]
     nfiles= length(list)
-    x=Array{Union{Float64,Missing},2}(undef,size(df,1),55)
-    n0=[0]
+    x=Array{Union{Float64,Missing},2}(undef,size(df,1),nlev)
+    n0=0
     for ff in 1:nfiles
-        tmp=Dataset(list[ff],"r") do ds
-            ds[name][:,:]
+        (tmp,dn)=Dataset(list[ff],"r") do ds
+            v=ds[name]
+            (v[:,:],collect(dimnames(v)))
         end # ds is closed
         s=size(tmp)
-#        println(s)
-        tmp1,s1=if s[1]>s[2]
-            tmp,s
-        else
-            tmp1=[permutedims(tmp) fill(missing,s[2],55-s[1])]
-            tmp1,(s[2],55)
-        end
-        x[n0[1]+1:n0[1]+s1[1],:].=tmp1
-        n0[1]+=s[1]
+        #profiles x levels: the level dimension is the one named iDEPTH (shape is a fallback)
+        levels_first=( "iDEPTH" in dn ? dn[1]=="iDEPTH" : s[1]<=s[2] )
+        tmp1=( levels_first ? permutedims(tmp) : tmp )
+        (np,nz)=size(tmp1)
+        nz>nlev ? error("$(basename(list[ff])) has $nz levels, more than nlev=$nlev") : nothing
+        n0+np>size(x,1) ? error("more profiles in $(path) than rows in $(csv)") : nothing
+        x[n0+1:n0+np,:].=missing
+        x[n0+1:n0+np,1:nz].=tmp1
+        n0+=np
     end
+    n0==size(x,1) || error("$n0 profiles in $(path) but $(size(x,1)) rows in $(csv)")
 
     x
 end
@@ -232,16 +247,17 @@ save_object(fil,co)
 prepare_interpolation(Γ,lon,lat) = InterpolationFactors(Γ,lon,lat)
 
 """
-    csv_of_levels()
+    csv_of_levels(k=0; path=default_path, csv=..., nlev=55)
 
-Create Array of all values for one level, obtained by looping through files in `csv/`. 
+Create Array of all values for one level, obtained by looping through files in `csv/`.
+With `k==0` all levels `1:nlev` are written (one file `k1.csv`, ..., per level).
 """
-function csv_of_levels(k=0; path=default_path, csv=joinpath(default_path,"profile_positions.csv"))
+function csv_of_levels(k=0; path=default_path, csv=joinpath(default_path,"profile_positions.csv"), nlev=55)
     df0=CSV.read(csv,DataFrame)
     input_path=path
     output_path=path
 
-    k==0 ? kk=collect(1:55) : kk=[k]
+    k==0 ? kk=collect(1:nlev) : kk=[k]
     list_v=("prof_T","prof_Testim","prof_Tweight","prof_S","prof_Sestim","prof_Sweight")
     list_n=("T","Te","Tw","S","Se","Sw")
     vv=findall([isfile(joinpath(input_path,v*".csv")) for v in list_v])
@@ -395,6 +411,7 @@ end
     add_climatology_factors!(df)
 
 Add temporal interpolation factors (`rec0,rec1,fac0,fac1`) to DataFrame. 
+Rows with a missing date get `missing` factors (the columns are then `Union{Missing,...}`).
 
 ```
 df=CSV.read("csv/profile_positions.csv",DataFrame)
@@ -402,7 +419,18 @@ MITprofAnalysis.add_climatology_factors!(df)
 ```
 """
 function add_climatology_factors!(df)
-    (df.fac0,df.fac1,df.rec0,df.rec1)=monthly_climatology_factors(DateTime.(df.date))
+    ok=findall((!ismissing).(df.date))
+    if length(ok)==size(df,1)
+        (df.fac0,df.fac1,df.rec0,df.rec1)=monthly_climatology_factors(DateTime.(df.date))
+    else
+        tmp=monthly_climatology_factors(DateTime.(df.date[ok]))
+        for (name,x) in zip((:fac0,:fac1,:rec0,:rec1),tmp)
+            y=Vector{Union{Missing,eltype(x)}}(missing,size(df,1))
+            y[ok].=x
+            df[!,name]=y
+        end
+    end
+    df
 end
 
 """
@@ -439,7 +467,8 @@ end
 """
     subset(df;lons=(-180.0,180.0),lats=(-90.0,90.0),dates=())
 
-Subset of df that's within specified date and position ranges.    
+Subset of df that's within specified date and position ranges. 
+Profiles with a missing date are left out when `dates` is specified.
 
 ```
 df=CSV.read("csv/profile_positions.csv",DataFrame)
@@ -453,7 +482,7 @@ function subset(df::DataFrame;lons=(-180.0,180.0),lats=(-90.0,90.0),dates=())
     if !isempty(dates)
         df[ (df.lon .> lons[1]) .& (df.lon .<= lons[2]) .&
         (df.lat .> lats[1]) .& (df.lat .<= lats[2]) .&
-        (df.date .> dates[1]) .& (df.date .<= dates[2]) ,:]
+        coalesce.((df.date .> dates[1]) .& (df.date .<= dates[2]),false) ,:]
     else
         df[ (df.lon .> lons[1]) .& (df.lon .<= lons[2]) .&
         (df.lat .> lats[1]) .& (df.lat .<= lats[2]) ,:]
@@ -469,7 +498,7 @@ end
 """
     trim(df)
 
-Filter out data points that lack T, Te, etc.
+Filter out data points that lack T, Te, etc. (or a valid date).
 
 ```
 df=CSV.read("csv/profile_positions.csv",DataFrame)
@@ -484,28 +513,29 @@ if variable==:TS
     (!ismissing).(df.S) .& (!ismissing).(df.Se) .& (df.Sw.>0) .&
     (!isnan).(df.T) .& (!isnan).(df.Te) .&
     (!isnan).(df.S) .& (!isnan).(df.Se) .&
-    (df.date .> date_min) .& (df.date .< date_max)
+    coalesce.((df.date .> date_min) .& (df.date .< date_max),false)
     ,:]
 elseif variable==:T
     df[
     (!ismissing).(df.T) .& (!ismissing).(df.Te) .& (df.Tw.>0) .&
     (!isnan).(df.T) .& (!isnan).(df.Te) .&
-    (df.date .> date_min) .& (df.date .< date_max)
+    coalesce.((df.date .> date_min) .& (df.date .< date_max),false)
     ,:]
 elseif variable==:S
     df[
     (!ismissing).(df.S) .& (!ismissing).(df.Se) .& (df.Sw.>0) .&
     (!isnan).(df.S) .& (!isnan).(df.Se) .&
-    (df.date .> date_min) .& (df.date .< date_max)
+    coalesce.((df.date .> date_min) .& (df.date .< date_max),false)
     ,:]
 else
     error("unknown variable")
 end
 
 """
-    trim_high_cost(df)
+    trim_high_cost(df,variable; fcmax=5.0)
 
-Filter out data points that lack T, Te, etc.
+Filter out data points where the cost (weight times squared difference, e.g. `Tw*Td^2`)
+is larger than `fcmax`.
 
 ```
 df=CSV.read("csv/profile_positions.csv",DataFrame)
@@ -514,13 +544,13 @@ df=MITprofAnalysis.trim(df,:T)
 df=MITprofAnalysis.trim_high_cost(df,:T,fcmax=5.0)
 ```
 """
-trim_high_cost(df,variable; fcmax=5.0) = 
+trim_high_cost(df,variable; fcmax=5.0) =
 if variable==:TS
-    df[((df.Tw.*(df.Td.^2).<=5)).&((df.Sw.*(df.Sd.^2).<=5)),:]
+    df[((df.Tw.*(df.Td.^2).<=fcmax)).&((df.Sw.*(df.Sd.^2).<=fcmax)),:]
 elseif variable==:T
-    df[((df.Tw.*(df.Td.^2).<=5)),:]
+    df[((df.Tw.*(df.Td.^2).<=fcmax)),:]
 elseif variable==:S
-    df[((df.Sw.*(df.Sd.^2).<=5)),:]
+    df[((df.Sw.*(df.Sd.^2).<=fcmax)),:]
 else
     error("unknown variable")
 end
@@ -544,12 +574,14 @@ bootstderr(x)= length(x)>=5 ? stderror(bootstrap(mean, x, BasicSampling(100)))[1
 """
     stat_df(df::DataFrame,by::Symbol,va::Symbol)
 
-Compute statistics (mean, median, variance) of variable `va` from DataFrame `df` grouped by `by`.
+Compute statistics of variable `va` from DataFrame `df` grouped by `by`.
+The result has columns `n` (count), `mean`, `median`, and the bootstrap estimates `bias` and `err`
+(`NaN` if `n<5`). Any of `:n, :mean, :median` can be used as `sta` in `stat_grid!` and `stat_monthly!`.
 """
 function stat_df(df::DataFrame,by::Symbol,va::Symbol)
     gdf=groupby(df,by)
     sdf=combine(gdf) do df
-       (n=size(df,1), mean=mean(df[:,va]) ,  
+       (n=size(df,1), mean=mean(df[:,va]), median=(isempty(df) ? NaN : median(df[:,va])),
        bias=bootbias(df[:,va]), err=bootstderr(df[:,va]))
     end
 
@@ -702,6 +734,12 @@ end
         output_to_file=false, output_path=default_path)
 
 Call `stat_monthly!` with parameters from the `nmap` line of `joinpath(output_path,"argostats_mappings.nc")`.
+`varia` is the anomaly to map : `:Td` (temperature, from `T-Te`) or `:Sd` (salinity, from `S-Se`). 
+Points with a cost `w*d^2` above 5 are left out.
+
+With `output_to_file=true` the statistics of all tiles (`n, mean, bias, err, median`) are appended to 
+`joinpath(output_path,"\$(varia)_k\$(level)_stats.csv")` whatever `sta` is, and `stat_combine` then 
+chooses which one to map. With `output_to_file=false`, `sta` selects the statistic in the returned array.
 
 
 ```
@@ -720,8 +758,11 @@ function stat_driver(; varia=:Td, level=1, nmap=1, sta=:none, reference=:OCCA1,
     output_to_nc=false
     output_to_csv=true
 
+    #`varia` is the anomaly to map (:Td or :Sd) ; the data are read and trimmed for the matching variable (:T or :S)
+    vread = (varia==:Td ? :T : (varia==:Sd ? :S : error("varia should be :Td or :Sd")))
+
     G=GriddedFields.load()
-    df1=MITprofAnalysis.read_pos_level_for_stat(level,
+    df1=MITprofAnalysis.read_pos_level_for_stat(level, varia=vread,
     	reference=reference,path=input_path,initial_adjustment=initial_adjustment)
 
     filmap=joinpath(output_path,"argostats_mappings.nc")
@@ -762,7 +803,7 @@ function stat_driver(; varia=:Td, level=1, nmap=1, sta=:none, reference=:OCCA1,
         do_append=(nmap==1 ? false : true)
 
         output_file2=joinpath(output_path,"$(varia)_k$(level)_stats.csv")
-        order_of_variables=["nmap","tile","nmon","nobs","y","m","n","mean","bias","err"]
+        order_of_variables=["nmap","tile","nmon","nobs","y","m","n","mean","bias","err","median"]  #median last : older files keep their column order
         x=CSV.read(output_file,DataFrame)
         x.tile.=Int.(x.tile); x.n.=Int.(x.n)
         x.nmon.=nmon; x.nobs.=nobs; x.nmap.=nmap;
@@ -780,7 +821,15 @@ function reset_year(d,ye=2999)
     DateTime(ye,D[2:end]...)
  end
 
-function stat_combine(G,level=1,varia=:Td, rec=120; input_path=default_path,func=(x->x))
+"""
+    stat_combine(G,level=1,varia=:Td,rec=120; input_path=default_path, func=(x->x), sta=:mean)
+
+Combine the maps of all tilings (`nmap`) found in `joinpath(input_path,"\$(varia)_k\$(level)_stats.csv")` 
+(see `stat_driver`) for record `rec` (month `rec` of the series, counting from the first year), and return 
+the result as a 2D array on the `G` grid. `sta` is the statistic to map : `:mean` or `:median` 
+(also `:bias`, `:err`, `:n`). Files written before `median` was added only have the other columns.
+"""
+function stat_combine(G,level=1,varia=:Td, rec=120; input_path=default_path,func=(x->x),sta=:mean)
 
     ar2=G.array(); ar2.=0.0
     ar2w=G.array(); ar2w.=0.0
@@ -789,7 +838,9 @@ function stat_combine(G,level=1,varia=:Td, rec=120; input_path=default_path,func
     level<10 ? lev="0"*string(level) : lev=string(level)
 
     csv_file=joinpath(input_path,"$(varia)_k$(level)_stats.csv")
-    gdf1=groupby(CSV.read(csv_file,DataFrame),:nmap)
+    df_stat=CSV.read(csv_file,DataFrame)
+    String(sta) in names(df_stat) || error("statistic $(sta) is not in $(csv_file) ; columns are $(names(df_stat))")
+    gdf1=groupby(df_stat,:nmap)
     nsize=length(gdf1)
 
     for nmap in 1:nsize
@@ -799,7 +850,6 @@ function stat_combine(G,level=1,varia=:Td, rec=120; input_path=default_path,func
         m=mod1(rec-12*Int(floor(rec/12)),12)
         sdf1=sdf1[(sdf1.m.==m).&&(sdf1.y.==y),:]
 
-        sta=:mean
         ar3.=NaN
         ar3w.=NaN
 
@@ -910,7 +960,7 @@ function post_process_interpolation(; varia=:Td, output_path=tempdir(),
         if isfile(filin)
             dsin=Dataset(filin)
             for rec in 1:siz[4]
-                arr[:,:,rec].=Interpolate(read(dsin["Td"][:,:,rec],γ),λ)[3]
+                arr[:,:,rec].=Interpolate(read(dsin[String(varia)][:,:,rec],γ),λ)[3]
             end
             anomaly[:,:,k,:]=arr
             close(dsin)
@@ -956,7 +1006,7 @@ function post_process_LLC90(; varia=:Td, output_path=tempdir(),
 #            println([k kkk])
             dsin=Dataset(filin)
             for rec in 1:siz[4]
-              tmp.=dsin["Td"][:,:,rec]/length(kk)
+              tmp.=dsin[String(varia)][:,:,rec]/length(kk)
               tmp[isnan.(tmp)].=0.0
               arr[:,:,rec].+=tmp
             end

@@ -698,6 +698,15 @@ end
     @test size(xd)==size(x) && !isequal(xd,x)
     @test_throws ErrorException MITprofStat.stat_combine(G,10,:Td, 12,input_path=MITprof.default_path,sta=:nope)
 
+    #salinity : stat_driver reads the salinity columns for varia=:Sd
+    for nmap in 1:size(list,1)
+      MITprofStat.stat_driver(; varia=:Sd, level=10,
+      nmap=nmap, sta=:mean, output_path=MITprof.default_path, output_to_file=true)
+    end
+    xs=MITprofStat.stat_combine(G,10,:Sd, 12,input_path=MITprof.default_path)
+    @test size(xs)==size(x) && !isempty(xs)
+    @test_throws ErrorException MITprofStat.stat_driver(; varia=:T, level=10, nmap=1, sta=:mean, output_path=MITprof.default_path)
+
     ##
     
     dates=[ArgoTools.DateTime(2011,1,10) ArgoTools.DateTime(2011,1,20)]

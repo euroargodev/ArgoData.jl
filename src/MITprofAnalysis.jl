@@ -734,6 +734,8 @@ end
         output_to_file=false, output_path=default_path)
 
 Call `stat_monthly!` with parameters from the `nmap` line of `joinpath(output_path,"argostats_mappings.nc")`.
+`varia` is the anomaly to map : `:Td` (temperature, from `T-Te`) or `:Sd` (salinity, from `S-Se`). 
+Points with a cost `w*d^2` above 5 are left out.
 
 With `output_to_file=true` the statistics of all tiles (`n, mean, bias, err, median`) are appended to 
 `joinpath(output_path,"\$(varia)_k\$(level)_stats.csv")` whatever `sta` is, and `stat_combine` then 
@@ -756,8 +758,11 @@ function stat_driver(; varia=:Td, level=1, nmap=1, sta=:none, reference=:OCCA1,
     output_to_nc=false
     output_to_csv=true
 
+    #`varia` is the anomaly to map (:Td or :Sd) ; the data are read and trimmed for the matching variable (:T or :S)
+    vread = (varia==:Td ? :T : (varia==:Sd ? :S : error("varia should be :Td or :Sd")))
+
     G=GriddedFields.load()
-    df1=MITprofAnalysis.read_pos_level_for_stat(level,
+    df1=MITprofAnalysis.read_pos_level_for_stat(level, varia=vread,
     	reference=reference,path=input_path,initial_adjustment=initial_adjustment)
 
     filmap=joinpath(output_path,"argostats_mappings.nc")

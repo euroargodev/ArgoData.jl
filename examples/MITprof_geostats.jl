@@ -548,7 +548,7 @@ md"""## 6. All tilings combined
 
 Points without data are 0 in the output of `stat_combine` and are left blank below. The map shows the month and year chosen in section 5.
 
-*Limit of `stat_driver`* : it reads only the temperature columns, so this section works for temperature only (`stat_driver(varia=:Sd)` stops with an error about the missing column `Sd`).
+The variable is the one chosen in section 4 (temperature or salinity). `stat_driver` keeps only the points with a cost of 5 or less, whatever the `fcmax` of section 4.
 """
 
 # ╔═╡ deae5346-6b96-4692-b086-87338ac5a47d
@@ -563,15 +563,14 @@ tiling_config = MITprofStat.basic_config(preset=1)
 # ╔═╡ 3b772f4c-2aed-409f-b0fa-113c5f831059
 all_tilings = let
 	level_status
-	if varia != :T
-		(status = :not_supported,)
-	elseif !run_all
+	if !run_all
 		(status = :not_run,)
 	else
 		stats_dir = joinpath(work_status.folder, "stats")
 		mkpath(stats_dir)
 		years = sort(unique(year.(skipmissing(positions.date))))
-		stats_csv = joinpath(stats_dir, "Td_k$(level)_stats.csv")
+		va = (varia==:T ? :Td : :Sd)
+		stats_csv = joinpath(stats_dir, "$(va)_k$(level)_stats.csv")
 		MITprofStat.geostat_config(output_path=stats_dir, years=years)
 		nmaps = nrow(tiling_config)
 		have = isfile(stats_csv) ? length(unique(CSV.read(stats_csv, DataFrame, select=[:nmap]).nmap)) : 0
@@ -581,22 +580,20 @@ all_tilings = let
 			io = IOBuffer()
 			secs = @elapsed Logging.with_logger(Logging.SimpleLogger(io, Logging.Warn)) do
 				for nmap in 1:nmaps
-					f = MITprofStat.stat_driver(; varia=:Td, level=level, nmap=nmap, sta=:mean,
+					f = MITprofStat.stat_driver(; varia=va, level=level, nmap=nmap, sta=:mean,
 						output_path=stats_dir, input_path=work_status.folder, output_to_file=true)
 					rm(f, force=true)    #stat_driver also leaves a temporary csv file for each tiling
 				end
 			end
 			logs = String(take!(io))
 		end
-		(status = (have < nmaps ? :computed : :reused), years=years, nmaps=nmaps, stats_dir=stats_dir,
+		(status = (have < nmaps ? :computed : :reused), va=va, years=years, nmaps=nmaps, stats_dir=stats_dir,
 		 stats_csv=stats_csv, seconds=secs, logs=logs)
 	end
 end
 
 # ╔═╡ 77f48d17-197e-4b0c-979b-974844d26e2a
-all_tilings_text = if all_tilings.status == :not_supported
-	md"""⚠ `stat_driver` works for temperature only : choose temperature in section 4."""
-elseif all_tilings.status == :not_run
+all_tilings_text = if all_tilings.status == :not_run
 	md"""Tick the box above to compute the 9 tilings."""
 elseif all_tilings.status == :reused
 	md"""The statistics were already in the work folder : `$(all_tilings.stats_csv)`."""
@@ -628,8 +625,8 @@ combined = if isnothing(stats_all)
 else
 	rec = (findfirst(==(year5), all_tilings.years) - 1) * 12 + month5
 	Gc = merge(G, (tile = copy(G.tile),))     #stat_combine changes G.tile : work on a copy
-	m_mean = MITprofStat.stat_combine(Gc, level, :Td, rec, input_path=all_tilings.stats_dir, sta=:mean)
-	m_median = MITprofStat.stat_combine(Gc, level, :Td, rec, input_path=all_tilings.stats_dir, sta=:median)
+	m_mean = MITprofStat.stat_combine(Gc, level, all_tilings.va, rec, input_path=all_tilings.stats_dir, sta=:mean)
+	m_median = MITprofStat.stat_combine(Gc, level, all_tilings.va, rec, input_path=all_tilings.stats_dir, sta=:median)
 	(rec=rec, mean=m_mean, median=m_median)
 end
 
@@ -643,7 +640,7 @@ else
 	dif[(combined.median .== 0) .| (combined.mean .== 0)] .= NaN
 	rdif = isempty(filter(isfinite, dif)) ? 0.1 : max(0.05, quantile(abs.(filter(isfinite, dif)), 0.98))
 	f = Figure(size=(1000,900))
-	map_stat!(f, 1, shown, XCYC; rng=(-rng5, rng5), ttl="Td, $(sta6) of the 9 tilings combined : $(year5)/$(month5) (record $(combined.rec))")
+	map_stat!(f, 1, shown, XCYC; rng=(-rng5, rng5), ttl="$(all_tilings.va), $(sta6) of the 9 tilings combined : $(year5)/$(month5) (record $(combined.rec))")
 	map_stat!(f, 2, dif, XCYC; rng=(-rdif, rdif), ttl="median minus mean of the combined tilings (98th percentile of the absolute difference : $(round(rdif, digits=2)))")
 	f
 end
@@ -667,9 +664,9 @@ else
 	Gl = merge(G, (tile = copy(G.tile),))
 	GriddedFields.update_tile!(Gl, npt)
 	#stat_driver always keeps the points with a cost of 5 or less
-	kept5 = MITprofAnalysis.trim_high_cost(funnel.trimmed, :T, fcmax=5.0)
+	kept5 = MITprofAnalysis.trim_high_cost(funnel.trimmed, varia, fcmax=5.0)
 	(d0, d1) = time_window(year5, month5, nmo)
-	mine = tile_stats(kept5, tile_file, :Td, d0, d1)
+	mine = tile_stats(kept5, tile_file, all_tilings.va, d0, d1)
 	cmp = compare_tile_stats(rows, mine)
 	(nmap=nmap6, npoint=npt, same_tile_map=isequal(tile_file, Gl.tile), cmp...)
 end

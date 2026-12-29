@@ -832,14 +832,12 @@ end
 # ╔═╡ 30f958a7-e04e-4822-a37e-c406cf72991e
 post_status = if !(driver_status.status in (:computed, :reused))
 	(status = :not_run,)
-elseif all_tilings.va != :Td
-	(status = :not_supported,)
 else
 	post_dir = all_tilings.stats_dir
-	post_paths = ["MITgcm" => joinpath(post_dir, "argostats_Td_llc90.nc"), "interpolated" => joinpath(post_dir, "argostats_Td_interpolated.nc")]
+	post_paths = ["MITgcm" => joinpath(post_dir, "argostats_$(all_tilings.va)_llc90.nc"), "interpolated" => joinpath(post_dir, "argostats_$(all_tilings.va)_interpolated.nc")]
 	post_todo = [fmt for (fmt, f) in post_paths if !(isfile(f) && mtime(f) > mtime(driver_status.file))]
 	post_secs = @elapsed for fmt in post_todo
-		MITprofStat.post_process_output(varia=:Td, output_path=post_dir, output_format=fmt, years=all_tilings.years)
+		MITprofStat.post_process_output(varia=all_tilings.va, output_path=post_dir, output_format=fmt, years=all_tilings.years)
 	end
 	(status = (isempty(post_todo) ? :reused : :computed), llc90=post_paths[1][2], interpolated=post_paths[2][2], seconds=round(post_secs, digits=1))
 end
@@ -912,8 +910,6 @@ if driver_status.status == :needs_tilings
 	md"""*Compute the tilings first (section 6).*"""
 elseif driver_status.status == :not_run
 	md"""Tick the box above to write the files."""
-elseif post_status.status == :not_supported
-	md"""`combine_driver` wrote `$(driver_status.file)` ; `post_process_output` was not run : it reads the variable `Td` of the files whatever the variable, so it fails for salinity (`Variable 'Td' not found`). Choose temperature in section 4 to run it."""
 else
 	Markdown.parse(join([
 		"Written or read : `$(driver_status.file)` ($(driver_status.status == :computed ? "$(driver_status.seconds) s" : "already there")), and the two post-processed files in the same folder ($(post_status.status == :computed ? "$(post_status.seconds) s" : "already there")).",

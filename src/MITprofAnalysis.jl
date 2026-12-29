@@ -960,7 +960,7 @@ function post_process_interpolation(; varia=:Td, output_path=tempdir(),
         if isfile(filin)
             dsin=Dataset(filin)
             for rec in 1:siz[4]
-                arr[:,:,rec].=Interpolate(read(dsin["Td"][:,:,rec],γ),λ)[3]
+                arr[:,:,rec].=Interpolate(read(dsin[String(varia)][:,:,rec],γ),λ)[3]
             end
             anomaly[:,:,k,:]=arr
             close(dsin)
@@ -1006,7 +1006,7 @@ function post_process_LLC90(; varia=:Td, output_path=tempdir(),
 #            println([k kkk])
             dsin=Dataset(filin)
             for rec in 1:siz[4]
-              tmp.=dsin["Td"][:,:,rec]/length(kk)
+              tmp.=dsin[String(varia)][:,:,rec]/length(kk)
               tmp[isnan.(tmp)].=0.0
               arr[:,:,rec].+=tmp
             end

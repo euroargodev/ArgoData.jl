@@ -43,9 +43,25 @@ md"""# Argo geostatistics from MITprof files
 
 This notebook goes through the existing `ArgoData.jl` workflow for geostatistics (modules `MITprofAnalysis` and `MITprofStat`). It starts from MITprof files (one file per float, or one per year) and makes csv tables, then maps of statistics of the difference between Argo profiles and a climatology (`Td=T-Te` and `Sd=S-Se`).
 
-**Sections** : 1 inputs, 2 csv tables, 3 status of the float array, 4 one level with trimming, 5 statistics for one tiling, 6 all tilings combined, 7 interpolation coefficients, 8 files on the model grid, 9 all checks and known limits.
+**Sections** : 
 
-**Data** : a folder of MITprof files such as `MITprof_yearly/MITprof_Argo_2002.nc` (see `examples/processing_loops/loop_years.jl`) or `MITprof/<WMO>_prof.nc`. Nothing is downloaded, and nothing is written into that folder : the work folder below receives links to the selected files and all the csv files. To change the default folder, set the environment variable `ARGO_MITPROF_FOLDER` before starting Pluto.
+1. inputs
+1. csv tables
+1. status of the float array
+1. one level with trimming
+1. statistics for one tiling
+1. all tilings combined
+1. interpolation coefficients
+1. files on the model grid
+1. all checks and known limits.
+
+**Data** : 
+
+- a folder of MITprof files such as `MITprof_yearly/MITprof_Argo_2002.nc` (see `examples/processing_loops/loop_years.jl`) or `MITprof/<WMO>_prof.nc`. 
+- Nothing is downloaded, and nothing is written into that folder : the work folder below receives links to the selected files and all the csv files. 
+
+!!! note
+    To change the default folder, set the environment variable `ARGO_MITPROF_FOLDER` before starting Pluto.
 """
 
 # ╔═╡ 8b187c9d-65ec-411e-a624-355cc780910c
@@ -214,7 +230,7 @@ end
 md"""**Checks**
 
 - `prof_T.csv` has $(check_nbT.rows) rows and $(check_nbT.levels) levels, with $(check_nbT.valid) valid values ; `profile_positions.csv` says $(check_nbT.expected) (`sum(nbT)`) : $(check_nbT.pass ? "✔ agree" : "✘ DISAGREE")
-- `k$(level).csv` has $(check_level.rows) rows and $(check_level.valid) valid temperatures ; same values and dates as column $(level) of `prof_T.csv` and as `profile_positions.csv` : $(check_level.pass ? "✔ agree" : "✘ DISAGREE")
+- "k$(level).csv" has $(check_level.rows) rows and $(check_level.valid) valid temperatures ; same values and dates as column $(level) of `prof_T.csv` and as `profile_positions.csv` : $(check_level.pass ? "✔ agree" : "✘ DISAGREE")
 """
 
 # ╔═╡ 3842b15e-c963-4911-a52c-6e6523b15884
@@ -300,7 +316,7 @@ end
 # ╔═╡ c256bad2-6ad5-4389-ba16-3ad997af397d
 begin
 	bind_varia = @bind varia Select([:T => "temperature (T, Td)", :S => "salinity (S, Sd)"])
-	bind_fcmax = @bind fcmax Slider([0.5, 1.0, 2.0, 3.0, 5.0, 8.0, 10.0, 20.0], default=5.0, show_value=true)
+	bind_fcmax = @bind fcmax Slider([3.0, 5.0, 8.0, 10.0, 20.0, 50.0], default=10.0, show_value=true)
 	md"""**Variable** : $(bind_varia)
 
 	**fcmax**, the largest cost `w*d^2` that is kept : $(bind_fcmax)"""
@@ -716,7 +732,9 @@ end
 # ╔═╡ 5b805c7c-d771-4d84-81ad-5a993c1385e7
 md"""## 7. Interpolation coefficients
 
-`MITprof.format` made the climatological estimates `Te` and `Se` of the files by interpolating the climatology to each profile : in space from four neighbouring points of the ECCO grid (called `f, i, j`, with weights `w`), in time between two months (`fac0, fac1, rec0, rec1`, section 4), and in depth. `prepare_interpolation` recomputes the space coefficients of every profile, `save_object` keeps them in the file `profile_coeffs.jld2`, and `add_coeffs!` adds them to a table as the column `📚`. With them any gridded field can be interpolated to the profile positions without looking for the neighbours again.
+- `MITprof.format` made the climatological estimates `Te` and `Se` of the files by interpolating the climatology to each profile : in space from four neighbouring points of the ECCO grid (called `f, i, j`, with weights `w`), in time between two months (`fac0, fac1, rec0, rec1`, section 4), and in depth. 
+- `prepare_interpolation` recomputes the space coefficients of every profile, `save_object` keeps them in the file `profile_coeffs.jld2`, and `add_coeffs!` adds them to a table as the column `📚`. 
+- With them any gridded field can be interpolated to the profile positions without looking for the neighbours again.
 
 It takes about 7 seconds per 10,000 profiles, and the file is about 6 MB per 10,000 profiles (4 years of data : about 5 minutes and 240 MB). The coefficients are for all the profiles of the selected files, and are kept in the work folder.
 """
@@ -801,7 +819,8 @@ end
 # ╔═╡ bc9d5a2b-4342-446f-bf11-4c600acc7111
 md"""## 8. Files on the model grid
 
-`combine_driver` runs `stat_combine` for every month and writes the combined **mean** maps of one level to a netcdf file (`argostats_<variable>_<level>.nc`, on the 90 by 1170 model grid). `post_process_output` then collects the files of all levels into one file, either on the model grid and its 50 levels (`"MITgcm"` format : `argostats_<variable>_llc90.nc`), or interpolated to a 720 by 360 longitude-latitude grid (`"interpolated"` format).
+- `combine_driver` runs `stat_combine` for every month and writes the combined **mean** maps of one level to a netcdf file (`argostats_<variable>_<level>.nc`, on the 90 by 1170 model grid). 
+- `post_process_output` then collects the files of all levels into one file, either on the model grid and its 50 levels (`"MITgcm"` format : `argostats_<variable>_llc90.nc`), or interpolated to a 720 by 360 longitude-latitude grid (`"interpolated"` format).
 
 Only level $(level) is computed here, so **every other level of the post-processed files is empty** : 0 in the model-grid file, and the netcdf fill value in the interpolated file. The model-grid file has 55 levels but only the first 50 are written ; levels 51 to 55 keep the fill value. To get all the levels one would run `stat_driver` and `combine_driver` for each of the 55 levels (several minutes each) and then `post_process_output`.
 
@@ -979,7 +998,7 @@ Markdown.parse(join([
 # ╟─cef05170-a7e0-4e75-ab35-4bb8205a9b29
 # ╟─2caea6dd-ee45-40c4-8acf-b7e718a30742
 # ╟─3d11c21b-60a1-4211-bb1f-4ae21802de71
-# ╟─54f1136b-b3cf-4102-a769-53c4d62d6fdc
+# ╠═54f1136b-b3cf-4102-a769-53c4d62d6fdc
 # ╟─18ddb6ce-0339-4bba-a3d4-2f9840ebd4f1
 # ╟─6bb13146-13be-4fb0-98b2-07b3d98b7d6b
 # ╟─f4130ea1-d7e4-4dca-b3f2-0ca033b01734
@@ -991,7 +1010,7 @@ Markdown.parse(join([
 # ╟─c52015a8-f8b7-444f-8589-7b146469931e
 # ╟─3842b15e-c963-4911-a52c-6e6523b15884
 # ╟─21676ead-2aa9-4051-baa5-e1d1872228bd
-# ╠═ecc16628-230f-423b-b256-c371ddf347dc
+# ╟─ecc16628-230f-423b-b256-c371ddf347dc
 # ╟─f7da9df7-e185-43ad-a97b-6e9a9a2d6496
 # ╟─ccc25109-49af-4452-8941-2701ce178142
 # ╟─41f2837b-66cf-4fe1-8a50-0b9644c3cc7b
@@ -1019,7 +1038,7 @@ Markdown.parse(join([
 # ╟─68e69030-9a92-4b5d-b2ca-4446944121b0
 # ╟─deae5346-6b96-4692-b086-87338ac5a47d
 # ╟─07bd0e7f-051b-4c67-a49c-25539f2b2766
-# ╟─3b772f4c-2aed-409f-b0fa-113c5f831059
+# ╠═3b772f4c-2aed-409f-b0fa-113c5f831059
 # ╟─77f48d17-197e-4b0c-979b-974844d26e2a
 # ╟─1d453191-14b1-4107-8756-343414a9982d
 # ╟─a25633bb-533b-493b-9f86-1982056e94a6

@@ -21,7 +21,7 @@ begin
 	import Pkg
 	Pkg.activate(mktempdir())
 	Pkg.develop(path=joinpath(@__DIR__,".."))
-	Pkg.add(["Climatology","MeshArrays","DataFrames","CSV","NCDatasets","Glob","CairoMakie","PlutoUI","Dates","Statistics","Logging"])
+	Pkg.add(["Climatology","MeshArrays","DataFrames","CSV","NCDatasets","Glob","CairoMakie","PlutoUI","Dates","Statistics","Logging","JLD2"])
 end
 
 # ╔═╡ 0fd31d69-5cad-49e5-8f2d-48c58b95d7bf
@@ -43,7 +43,7 @@ md"""# Argo geostatistics from MITprof files
 
 This notebook goes through the existing `ArgoData.jl` workflow for geostatistics (modules `MITprofAnalysis` and `MITprofStat`). It starts from MITprof files (one file per float, or one per year) and makes csv tables, then maps of statistics of the difference between Argo profiles and a climatology (`Td=T-Te` and `Sd=S-Se`).
 
-**In this version** : sections 1 to 8 (inputs, csv tables, status of the float array, one level with trimming, statistics for one tiling, all tilings combined, interpolation coefficients, files on the model grid).
+**Sections** : 1 inputs, 2 csv tables, 3 status of the float array, 4 one level with trimming, 5 statistics for one tiling, 6 all tilings combined, 7 interpolation coefficients, 8 files on the model grid, 9 all checks and known limits.
 
 **Data** : a folder of MITprof files such as `MITprof_yearly/MITprof_Argo_2002.nc` (see `examples/processing_loops/loop_years.jl`) or `MITprof/<WMO>_prof.nc`. Nothing is downloaded, and nothing is written into that folder : the work folder below receives links to the selected files and all the csv files. To change the default folder, set the environment variable `ARGO_MITPROF_FOLDER` before starting Pluto.
 """
@@ -922,6 +922,49 @@ else
 	], "\n"))
 end
 
+# ╔═╡ 111ce9f7-3463-4f54-8cc3-e1574d20dff0
+md"""## 9. All checks
+
+Each line is one of the checks shown in the sections above, for the data and the settings that are selected now. A check that needs a box to be ticked (all tilings, coefficients, files on the model grid) reads "not run" until then."""
+
+# ╔═╡ e79f6622-b46d-45c7-9b91-8623cdf748be
+summary_checks = let
+	res(x) = isnothing(x) ? "not run" : agree(x)
+	pass_of(x) = isnothing(x) ? nothing : x.pass
+	rows = [
+		("2", "`prof_T.csv` has the valid values of the files (`nbT`)", res(check_nbT.pass)),
+		("2", "`k$(level).csv` equals column $(level) of `prof_T.csv`", res(check_level.pass)),
+		("4", "counts of `trim` and `trim_high_cost`", res(funnel.pass)),
+		("4", "`T`, `Td`, `Sd` equal the values read from the netcdf files", res(check_direct.pass)),
+		("4", "time factors of `add_climatology_factors!`", res(check_factors.pass)),
+		("5", "statistics of each tile (`stat_monthly!`)", res(check_tile_stats.pass)),
+		("5", "`add_tile!` equals the tiles of `stat_monthly!`", res(check_add_tile.pass)),
+		("6", "statistics written by `stat_driver`", res(pass_of(check_driver))),
+		("6", "`stat_combine` map from the tile statistics", res(pass_of(check_combine))),
+		("7", "`add_coeffs!` : weights, and `Te`/`Se` recomputed", res(pass_of(check_coeffs))),
+		("8", "`combine_driver` file equals `stat_combine`", res(isnothing(outputs) ? nothing : outputs.driver_pass)),
+		("8", "model-grid file equals the `combine_driver` file", res(isnothing(outputs) ? nothing : outputs.llc_pass)),
+		("8", "interpolated file equals the recomputed interpolation", res(isnothing(outputs) ? nothing : outputs.interp_pass)),
+	]
+	tbl = DataFrame(section=getindex.(rows,1), check=getindex.(rows,2), result=getindex.(rows,3))
+	(table=tbl, agree=count(startswith("✔"), tbl.result), disagree=count(startswith("✘"), tbl.result),
+	 not_run=count(x -> x in ("not run","not checked"), tbl.result))
+end
+
+# ╔═╡ 07665a9f-36ad-4a04-aa75-62f5816b9748
+Markdown.parse(join([
+	"**$(summary_checks.agree) of $(nrow(summary_checks.table)) checks agree, $(summary_checks.disagree) disagree, $(summary_checks.not_run) not run or not checked.**",
+	"",
+	"Known limits of the workflow, seen while preparing this notebook and **not** changed here :",
+	"",
+	"- `stat_driver` always keeps the profiles with a cost of 5 or less (`fcmax` is fixed in `read_pos_level_for_stat`) ; the slider of section 4 does not change the tilings.",
+	"- `combine_driver` writes the mean only : the median of section 6 is not in the files of section 8.",
+	"- `post_process_LLC90` writes the 50 model levels in a 55-level array : levels 51 to 55 keep the fill value, and levels without data hold 0.",
+	"- In the interpolated file the model-grid zeros, which stand for no data, enter the interpolation ; points near the edge of the data are pulled toward 0.",
+	"- The mean of `Td` at level 10 is positive (about +0.27 °C in the 2001, 2002, 2024 and 2025 files) ; I have no explanation for it yet.",
+	"- `stat_driver` is not safe to run in parallel (it appends to one csv file in the order of the tilings).",
+], "\n"))
+
 # ╔═╡ Cell order:
 # ╟─b51114f2-c546-4dcb-9a55-6221777046fb
 # ╟─0fd31d69-5cad-49e5-8f2d-48c58b95d7bf
@@ -1002,3 +1045,6 @@ end
 # ╟─44d04163-8901-4d22-a58c-59cde0351ff7
 # ╟─3ed9dde3-a65c-481a-b7b3-da30bed0f53e
 # ╟─9fbc1475-c1fc-42c0-ab6b-3f0c6d9ab00d
+# ╟─111ce9f7-3463-4f54-8cc3-e1574d20dff0
+# ╟─e79f6622-b46d-45c7-9b91-8623cdf748be
+# ╟─07665a9f-36ad-4a04-aa75-62f5816b9748

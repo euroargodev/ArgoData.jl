@@ -28,9 +28,12 @@ end
 begin
 	using ArgoData, DataFrames, PlutoUI, Dates
 	import Climatology, MeshArrays, CSV, NCDatasets, Glob, Logging
-	using CairoMakie: Figure, Axis, Colorbar, lines!, scatter!, barplot!, hist!, vlines!, xlims!, ylims!
+	using CairoMakie: Figure, Axis, Colorbar, lines!, scatter!, barplot!, hist!, heatmap!, vlines!, xlims!, ylims!
 	using Statistics
 end
+
+# ╔═╡ 3796815d-2e06-4a36-90d5-cbaba7a9df33
+agree(b) = ismissing(b) ? "not checked" : (b ? "✔ agree" : "✘ DISAGREE")
 
 # ╔═╡ 3e53f57b-428e-45df-a2e9-02d4d6b7b70e
 TableOfContents()
@@ -40,7 +43,7 @@ md"""# Argo geostatistics from MITprof files
 
 This notebook goes through the existing `ArgoData.jl` workflow for geostatistics (modules `MITprofAnalysis` and `MITprofStat`). It starts from MITprof files (one file per float, or one per year) and makes csv tables, then maps of statistics of the difference between Argo profiles and a climatology (`Td=T-Te` and `Sd=S-Se`).
 
-**In this version** : sections 1 to 6 (inputs, csv tables, status of the float array, one level with trimming, statistics for one tiling, all tilings combined). More checks and the export come next.
+**In this version** : sections 1 to 8 (inputs, csv tables, status of the float array, one level with trimming, statistics for one tiling, all tilings combined, interpolation coefficients, files on the model grid).
 
 **Data** : a folder of MITprof files such as `MITprof_yearly/MITprof_Argo_2002.nc` (see `examples/processing_loops/loop_years.jl`) or `MITprof/<WMO>_prof.nc`. Nothing is downloaded, and nothing is written into that folder : the work folder below receives links to the selected files and all the csv files. To change the default folder, set the environment variable `ARGO_MITPROF_FOLDER` before starting Pluto.
 """
@@ -701,7 +704,6 @@ end end
 if isnothing(stats_all)
 	md"""*The checks below need the tilings to be computed (tick the box above).*"""
 else
-	agree(b) = b ? "✔ agree" : "✘ DISAGREE"
 	Markdown.parse(join([
 		"**Checks**",
 		"",
@@ -711,9 +713,223 @@ else
 	], "\n"))
 end
 
+# ╔═╡ 5b805c7c-d771-4d84-81ad-5a993c1385e7
+md"""## 7. Interpolation coefficients
+
+`MITprof.format` made the climatological estimates `Te` and `Se` of the files by interpolating the climatology to each profile : in space from four neighbouring points of the ECCO grid (called `f, i, j`, with weights `w`), in time between two months (`fac0, fac1, rec0, rec1`, section 4), and in depth. `prepare_interpolation` recomputes the space coefficients of every profile, `save_object` keeps them in the file `profile_coeffs.jld2`, and `add_coeffs!` adds them to a table as the column `📚`. With them any gridded field can be interpolated to the profile positions without looking for the neighbours again.
+
+It takes about 7 seconds per 10,000 profiles, and the file is about 6 MB per 10,000 profiles (4 years of data : about 5 minutes and 240 MB). The coefficients are for all the profiles of the selected files, and are kept in the work folder.
+"""
+
+# ╔═╡ 0c402972-fbd1-4e22-8afc-c890efe3cfda
+begin
+	bind_coeffs = @bind run_coeffs CheckBox(default=false)
+	md"""**Compute the coefficients** : $(bind_coeffs)"""
+end
+
+# ╔═╡ 73ee4dc4-5b7d-4f4e-8dd1-61967b620895
+coeffs_status = let
+	level_status
+	f = joinpath(work_status.folder, "profile_coeffs.jld2")
+	if !isfile(f) && !run_coeffs
+		(status = :not_run,)
+	else
+		secs = missing
+		if !isfile(f)
+			secs = @elapsed begin
+				tmp = MITprofAnalysis.prepare_interpolation(G.Γ, positions.lon, positions.lat)
+				co = [(f=tmp[1][ii,:], i=tmp[2][ii,:], j=tmp[3][ii,:], w=tmp[4][ii,:]) for ii in 1:nrow(positions)]
+				MITprofAnalysis.save_object(f, co)
+			end
+		end
+		(status = (ismissing(secs) ? :reused : :computed), file=f, MB=round(filesize(f)/1e6, digits=1),
+		 seconds=(ismissing(secs) ? missing : round(secs, digits=1)))
+	end
+end
+
+# ╔═╡ e310ac81-8b64-4f51-9bc7-dd148dbba370
+coeffs_df = if coeffs_status.status == :not_run
+	nothing
+else
+	df = MITprofAnalysis.read_pos_level(level, path=work_status.folder)
+	MITprofAnalysis.add_coeffs!(df, path=work_status.folder)
+	MITprofAnalysis.add_climatology_factors!(df)
+	df
+end
+
+# ╔═╡ 6256515c-b3ea-424f-a37e-c698544b7212
+check_coeffs = isnothing(coeffs_df) ? nothing : let
+	df = coeffs_df
+	co = df.📚
+	wsum = [sum(c.w) for c in co]
+	nan_rows = findall(isnan, wsum)
+	good = setdiff(1:nrow(df), nan_rows)
+	(clim, xe) = (varia==:T ? (G.T, :Te) : (G.S, :Se))
+	#the estimate of the file, made again as MITprof.format does it : space (coefficients), time (months), depth
+	cand = [i for i in good if !ismissing(df[i,xe]) && !ismissing(df.fac0[i])]
+	sampled = isempty(cand) ? Int[] : cand[unique(round.(Int, range(1, length(cand), length=min(500, length(cand)))))]
+	(tmp0, tmp1) = (fill(NaN,50), fill(NaN,50))
+	diffs = Float64[]
+	for i in sampled
+		c = co[i]
+		GriddedFields.interp_h(clim[df.rec0[i]], c.f, c.i, c.j, c.w, tmp0)
+		GriddedFields.interp_h(clim[df.rec1[i]], c.f, c.i, c.j, c.w, tmp1)
+		v = ArgoTools.interp_z(-G.Γ.RC, df.fac0[i]*tmp0 + df.fac1[i]*tmp1, depths)[level]
+		isfinite(v) && push!(diffs, abs(v - df[i,xe]))
+	end
+	dev = isempty(good) ? NaN : maximum(abs.(wsum[good] .- 1))
+	(rows=length(co), nan_rows=length(nan_rows), at_placeholder=count(i -> df.lat[i] <= -89.99, nan_rows),
+	 max_wsum_dev=dev, sampled=length(sampled), compared=length(diffs), max_diff=(isempty(diffs) ? NaN : maximum(diffs)),
+	 xe=xe, pass = length(co)==nrow(df) && !isempty(diffs) && maximum(diffs) <= 1e-6 && dev <= 1e-9)
+end
+
+# ╔═╡ 8a01aa8e-c26f-443f-a3d2-87a88fd30196
+if coeffs_status.status == :not_run
+	md"""Tick the box above to compute the coefficients (or to read them, if they are already in the work folder)."""
+else
+	Markdown.parse(join([
+		(coeffs_status.status == :computed ? "Computed in $(coeffs_status.seconds) seconds" : "Read from the work folder") * ", file `$(coeffs_status.file)` ($(coeffs_status.MB) MB).",
+		"",
+		"**Checks**",
+		"",
+		"- `add_coeffs!` adds $(check_coeffs.rows) coefficient sets, one for each row of the table at level $(level) : $(agree(check_coeffs.rows == nrow(coeffs_df)))",
+		"- The weights of the four neighbours add up to 1, except for $(check_coeffs.nan_rows) profiles without coefficients ($(check_coeffs.at_placeholder) of them at the placeholder latitude of -89.99) ; largest departure from 1 : $(check_coeffs.max_wsum_dev) : $(agree(check_coeffs.max_wsum_dev <= 1e-9))",
+		"- `$(check_coeffs.xe)` recomputed from the coefficients, the climatology, the monthly factors and the depth interpolation, for $(check_coeffs.compared) of the $(check_coeffs.sampled) profiles sampled (the others have no value at this level), equals the `$(check_coeffs.xe)` of the files ; largest difference $(check_coeffs.max_diff) : $(agree(check_coeffs.pass))",
+	], "\n"))
+end
+
+# ╔═╡ bc9d5a2b-4342-446f-bf11-4c600acc7111
+md"""## 8. Files on the model grid
+
+`combine_driver` runs `stat_combine` for every month and writes the combined **mean** maps of one level to a netcdf file (`argostats_<variable>_<level>.nc`, on the 90 by 1170 model grid). `post_process_output` then collects the files of all levels into one file, either on the model grid and its 50 levels (`"MITgcm"` format : `argostats_<variable>_llc90.nc`), or interpolated to a 720 by 360 longitude-latitude grid (`"interpolated"` format).
+
+Only level $(level) is computed here, so **every other level of the post-processed files is empty** : 0 in the model-grid file, and the netcdf fill value in the interpolated file. The model-grid file has 55 levels but only the first 50 are written ; levels 51 to 55 keep the fill value. To get all the levels one would run `stat_driver` and `combine_driver` for each of the 55 levels (several minutes each) and then `post_process_output`.
+
+The files are written to the folder `stats` of the work folder.
+"""
+
+# ╔═╡ 3217fad0-ace6-4d49-8178-b5a5f2ad3fa8
+begin
+	bind_run_files = @bind run_files CheckBox(default=false)
+	md"""**Write the files for level $(level)** : $(bind_run_files) (takes about a minute for 4 years of data ; needs the tilings of section 6)"""
+end
+
+# ╔═╡ 64a108d9-8dba-442a-adb9-83aef0970b9e
+driver_status = if isnothing(stats_all)
+	(status = :needs_tilings,)
+elseif !run_files
+	(status = :not_run,)
+else
+	driver_dir = all_tilings.stats_dir
+	driver_file = joinpath(driver_dir, "argostats_$(all_tilings.va)_$(level).nc")
+	driver_secs = missing
+	if !(isfile(driver_file) && mtime(driver_file) > mtime(all_tilings.stats_csv))
+		driver_secs = @elapsed MITprofStat.combine_driver(level=level, varia=all_tilings.va, output_path=driver_dir)
+	end
+	(status = (ismissing(driver_secs) ? :reused : :computed), file=driver_file, seconds=(ismissing(driver_secs) ? missing : round(driver_secs, digits=1)))
+end
+
+# ╔═╡ 30f958a7-e04e-4822-a37e-c406cf72991e
+post_status = if !(driver_status.status in (:computed, :reused))
+	(status = :not_run,)
+elseif all_tilings.va != :Td
+	(status = :not_supported,)
+else
+	post_dir = all_tilings.stats_dir
+	post_paths = ["MITgcm" => joinpath(post_dir, "argostats_Td_llc90.nc"), "interpolated" => joinpath(post_dir, "argostats_Td_interpolated.nc")]
+	post_todo = [fmt for (fmt, f) in post_paths if !(isfile(f) && mtime(f) > mtime(driver_status.file))]
+	post_secs = @elapsed for fmt in post_todo
+		MITprofStat.post_process_output(varia=:Td, output_path=post_dir, output_format=fmt, years=all_tilings.years)
+	end
+	(status = (isempty(post_todo) ? :reused : :computed), llc90=post_paths[1][2], interpolated=post_paths[2][2], seconds=round(post_secs, digits=1))
+end
+
+# ╔═╡ cec454fa-1675-4cd5-b88e-aa9f36a20f8d
+λ = MeshArrays.interpolation_setup()
+
+# ╔═╡ 44d04163-8901-4d22-a58c-59cde0351ff7
+NCDataset_read(file, va, rec) = NCDatasets.NCDataset(ds -> coalesce.(Array(ds[va][:,:,:,rec]), NaN32), file)
+
+# ╔═╡ 6d04db9a-e0fd-4d78-9086-153dd4082a26
+outputs = !(post_status.status in (:computed, :reused)) ? nothing : let
+	va = String(all_tilings.va); rec = combined.rec
+	ref = Float32.(combined.mean)                     #stat_combine for the same month
+	cd_rec = NCDatasets.NCDataset(ds -> coalesce.(Array(ds[va][:,:,rec]), NaN32), driver_status.file)
+
+	#model-grid file : levels that hold data (the fill value of the unwritten levels is about 1e37)
+	A = NCDatasets.NCDataset(ds -> coalesce.(Array(ds[va][:,:,:,rec]), NaN32), post_status.llc90)
+	levs = [k for k in 1:size(A,3) if any(x -> isfinite(x) && x != 0 && x < 1f30, view(A,:,:,k))]
+	fill_levs = [k for k in 1:size(A,3) if A[1,1,k] > 1f30]
+	fin = isfinite.(cd_rec)
+	llc_pass = length(levs) != 1 ? missing : (isequal(A[:,:,levs[1]][fin], cd_rec[fin]) && all(==(0), A[:,:,levs[1]][.!fin]))
+
+	#interpolated file : the value at 200 points, recomputed here from the four neighbours of the model grid
+	Y = NCDataset_read(post_status.interpolated, va, rec)
+	levs2 = [k for k in 1:size(Y,3) if any(x -> isfinite(x) && x < 1f30, view(Y,:,:,k))]
+	maxdiff = NaN; npts = 0
+	if length(levs2) == 1
+		Z = Float64.(Y[:,:,levs2[1]])
+		(f, i, j, w, _, _, _) = MeshArrays.InterpolationFactors(G.Γ, vec(λ.lon), vec(λ.lat))
+		sm = MeshArrays.read(Float64.(cd_rec), G.Γ.XC)
+		idx = findall(isfinite, vec(Z))
+		sel = idx[unique(round.(Int, range(1, length(idx), length=min(200, length(idx)))))]
+		dd = Float64[]
+		for p in sel
+			xs = [sm[f[p,q]][i[p,q],j[p,q]] for q in 1:4]
+			kk = findall(isfinite, xs)
+			isempty(kk) && continue
+			push!(dd, abs(sum(w[p,kk] .* xs[kk]) / sum(w[p,kk]) - vec(Z)[p]))
+		end
+		npts = length(dd); maxdiff = isempty(dd) ? NaN : maximum(dd)
+	end
+	(rec=rec, nrec=NCDatasets.NCDataset(ds -> size(ds[va],4), post_status.llc90), driver_pass=isequal(cd_rec, ref), levs=levs, fill_levs=fill_levs, llc_pass=llc_pass,
+	 levs2=levs2, npts=npts, maxdiff=maxdiff, interp_pass=(npts > 0 && maxdiff <= 1e-5),
+	 A=A, Y=Y, cd_rec=cd_rec)
+end
+
+# ╔═╡ 3ed9dde3-a65c-481a-b7b3-da30bed0f53e
+if isnothing(outputs)
+	md"""(nothing to draw yet)"""
+else
+	let
+		o = outputs
+		clean(a) = (b = Float64.(a); b[(.!isfinite.(b)) .| (b .== 0) .| (b .> 1e30)] .= NaN; b)
+		f = Figure(size=(1000,900))
+		if length(o.levs) == 1
+			map_stat!(f, 1, clean(o.A[:,:,o.levs[1]]), XCYC; rng=(-rng5, rng5), ttl="$(all_tilings.va) read from the model-grid file : level $(o.levs[1]) of the model, record $(o.rec)")
+		end
+		if length(o.levs2) == 1
+			ax = Axis(f[2,1], title="$(all_tilings.va) read from the interpolated file : level $(o.levs2[1]) of $(size(o.Y,3)), record $(o.rec)")
+			hm = heatmap!(ax, λ.lon[:,1], λ.lat[1,:], clean(o.Y[:,:,o.levs2[1]]); colorrange=(-rng5, rng5), colormap=:balance)
+			Colorbar(f[2,2], hm)
+		end
+		f
+	end
+end
+
+# ╔═╡ 9fbc1475-c1fc-42c0-ab6b-3f0c6d9ab00d
+if driver_status.status == :needs_tilings
+	md"""*Compute the tilings first (section 6).*"""
+elseif driver_status.status == :not_run
+	md"""Tick the box above to write the files."""
+elseif post_status.status == :not_supported
+	md"""`combine_driver` wrote `$(driver_status.file)` ; `post_process_output` was not run : it reads the variable `Td` of the files whatever the variable, so it fails for salinity (`Variable 'Td' not found`). Choose temperature in section 4 to run it."""
+else
+	Markdown.parse(join([
+		"Written or read : `$(driver_status.file)` ($(driver_status.status == :computed ? "$(driver_status.seconds) s" : "already there")), and the two post-processed files in the same folder ($(post_status.status == :computed ? "$(post_status.seconds) s" : "already there")).",
+		"",
+		"**Checks** (month $(outputs.rec) of $(outputs.nrec), the month of sections 5 and 6)",
+		"",
+		"- `combine_driver` : the map of this month in its file equals the map of `stat_combine` : $(agree(outputs.driver_pass))",
+		"- Model-grid file : the levels holding data are $(outputs.levs) (levels $(outputs.fill_levs) hold the fill value) ; at that level the values equal those of the `combine_driver` file where it has data, and are 0 elsewhere : $(agree(outputs.llc_pass))$(ismissing(outputs.llc_pass) ? " (more than one level holds data)" : "")",
+		"- Interpolated file : the level holding data is $(outputs.levs2) ; at $(outputs.npts) points, spread over the map, the value equals the interpolation that I recompute here from the four neighbours of the model grid (zeros, which stand for no data, count as values, as in `post_process_output`) ; largest difference $(outputs.maxdiff) : $(agree(outputs.interp_pass))",
+	], "\n"))
+end
+
 # ╔═╡ Cell order:
 # ╟─b51114f2-c546-4dcb-9a55-6221777046fb
 # ╟─0fd31d69-5cad-49e5-8f2d-48c58b95d7bf
+# ╟─3796815d-2e06-4a36-90d5-cbaba7a9df33
 # ╟─3e53f57b-428e-45df-a2e9-02d4d6b7b70e
 # ╟─20a5d692-6f7a-49a7-aa0b-8460ed32cfdb
 # ╟─8b187c9d-65ec-411e-a624-355cc780910c
@@ -775,3 +991,18 @@ end
 # ╟─17ef3d7b-5a7a-4958-a2f1-9fe7b2ef6859
 # ╟─5efddb2e-c82e-4a98-abb1-e6e450152f6c
 # ╟─1b113de1-79f1-4600-978c-9bd0e0cc088e
+# ╟─5b805c7c-d771-4d84-81ad-5a993c1385e7
+# ╟─0c402972-fbd1-4e22-8afc-c890efe3cfda
+# ╟─73ee4dc4-5b7d-4f4e-8dd1-61967b620895
+# ╟─e310ac81-8b64-4f51-9bc7-dd148dbba370
+# ╟─6256515c-b3ea-424f-a37e-c698544b7212
+# ╟─8a01aa8e-c26f-443f-a3d2-87a88fd30196
+# ╟─bc9d5a2b-4342-446f-bf11-4c600acc7111
+# ╟─3217fad0-ace6-4d49-8178-b5a5f2ad3fa8
+# ╟─64a108d9-8dba-442a-adb9-83aef0970b9e
+# ╟─30f958a7-e04e-4822-a37e-c406cf72991e
+# ╟─cec454fa-1675-4cd5-b88e-aa9f36a20f8d
+# ╟─6d04db9a-e0fd-4d78-9086-153dd4082a26
+# ╟─44d04163-8901-4d22-a58c-59cde0351ff7
+# ╟─3ed9dde3-a65c-481a-b7b3-da30bed0f53e
+# ╟─9fbc1475-c1fc-42c0-ab6b-3f0c6d9ab00d
